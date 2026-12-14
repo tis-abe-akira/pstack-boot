@@ -1,0 +1,18 @@
+.claude/settings.local.json
+
+# Gradle and Java
+.gradle/
+build/
+.jqwik-database
+
+# TLC (tla2tools download and model-checking state)
+specs/tla/.cache/
+specs/tla/states/
+specs/tla/*.old
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# Claude desktop preview (ports are machine-specific)
+.claude/launch.json
