@@ -4,9 +4,36 @@
 
 ### 1.1 業務と、ルールがある理由
 
-Todo アプリは、利用者が自分のやることを一覧にして、追加し、直し、完了にし、消すための小さな業務である。扱うデータは Todo だけで、利用者は同じ Todo を複数のタブや端末から同時に開ける。
+Todo アプリは、利用者がやることを一覧にして、追加し、直し、完了にし、消すための小さな業務である。扱うデータは Todo だけで、同じ Todo を複数のタブや端末から開ける。次の場面が、ルールの出発点になる。
 
-同時に開けることが、このアプリのルールの中心になる。タブ A でタイトルを直し、タブ B で同じ Todo を完了にしたとき、どちらかの変更が黙って消えてはいけない。そこで Todo に version を持たせ、利用者が最後に読んだ version と最新の version が同じときだけ変更を受け付ける。違うときは変更を断り、読み直してからもう一度操作してもらう。
+ある朝、利用者の田中さんがブラウザのタブを 2 つ開き、どちらにも同じ「牛乳を買う」という Todo を出しています。
+
+| 時刻 | タブ A | タブ B | Todo の中身 |
+|---|---|---|---|
+| 9:00 | 一覧を読む (version 0) | 一覧を読む (version 0) | 牛乳を買う / 未完了 / version 0 |
+| 9:01 | 題名を「牛乳と卵を買う」に直す | | 牛乳と卵を買う / 未完了 / **version 1** |
+| 9:02 | | 「完了」にする (読んだ version は 0) | |
+
+9:02 のタブ B の操作を、そのまま受け付けるとどうなるか。タブ B は題名が「牛乳を買う」だった時点の Todo を土台に「完了」の Todo を作るので、9:01 に直した題名が黙って消えてしまう。誰にも知らされないまま変更が 1 つなくなる。これを lost update という。
+
+そこで Todo に version を持たせる。変更と削除のリクエストには「自分が最後に読んだ version」を添えてもらい、それが最新の version と同じときだけ受け付ける。9:02 のタブ B の version は 0、最新は 1 で食い違うので、タブ B は断られる。タブ B は「ほかの操作で Todo が変わっています」と知らされ、一覧を読み直してから、最新の version で操作し直す。
+
+```mermaid
+sequenceDiagram
+	participant A as タブ A
+	participant S as サーバ
+	participant B as タブ B
+	A->>S: 題名を変える (読んだ version 0)
+	S-->>A: 200 (version 1)
+	B->>S: 完了にする (読んだ version 0)
+	S-->>B: 409 TODO_VERSION_CONFLICT
+	B->>S: 一覧を読み直す
+	S-->>B: 牛乳と卵を買う (version 1)
+	B->>S: 完了にする (読んだ version 1)
+	S-->>B: 200 (version 2)
+```
+
+2 つのリクエストが本当に同時に届く場合もある。サーバは「いまの Todo を読む」と「書き込む」を別々の手順で行うので、その間に別のリクエストが書き込むことがある。それでも、片方の変更が黙って消えないこと (TODO-R6) が、この文書でいちばん大事なルールである。ほかのルールは、それを支えるか、入力の形を決めるためにある。
 
 ### 1.2 この文書で決めること
 
@@ -55,6 +82,7 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 
 - 成功: 201。status が `OPEN`、version が 0 の新しい Todo を返す。
 - 拒否: title が条件を満たさない (400 `TODO_TITLE_INVALID`)。本文の形が正しくない (400 `REQUEST_INVALID`)。
+- 例: `{ "title": "  牛乳を買う " }` を送ると、title が `牛乳を買う` (前後の空白を除いた値) の Todo が返る。`{ "title": "   " }` は 400 `TODO_TITLE_INVALID`、`{}` は 400 `REQUEST_INVALID`。
 
 ### UC-3 タイトルを変える
 
@@ -69,6 +97,7 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 
 - 成功: 200。status を新しい値にし、version を 1 増やした Todo を返す。
 - 拒否: UC-3 のうち title に関するものを除いた 3 つ (`REQUEST_INVALID`、`TODO_NOT_FOUND`、`TODO_VERSION_CONFLICT`)。
+- 例: version 1 の Todo に `{ "version": 1, "status": "DONE" }` を送ると、status が `DONE`、version が 2 の Todo が返る。同じ操作をもう一度 `{ "version": 1, ... }` で送ると、version は 2 に進んでいるので 409 になる。
 
 ### UC-5 削除する
 
@@ -76,6 +105,7 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 
 - 成功: 204。Todo は削除済みになる。
 - 拒否: id または version の形が正しくない (400 `REQUEST_INVALID`)。Todo がない (404 `TODO_NOT_FOUND`)。競合 (409 `TODO_VERSION_CONFLICT`)。
+- 例: 削除は version を増やさない。version 1 の Todo は `?version=1` で削除できる。削除したあとの同じリクエストは 404 になる。
 
 ## 4. 業務ルール
 
@@ -83,20 +113,20 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 
 | ID | ルール | 置き場所 | 実装 |
 |---|---|---|---|
-| TODO-R1 | title は、前後の空白を除いた (Java の `String.strip()` と同じ) 結果が 1〜100 文字 (code point) で、制御文字 (Unicode の Cc) を含まない。満たさなければ `TODO_TITLE_INVALID` で断る。追加と title の変更の両方に適用する。保存する値は、空白を除いたあとの title。 | モデル外 (入力検証: 1 件の入力だけで合否が決まる) | `TodoTitle` |
-| TODO-R2 | リクエストの形は次のとおり。違えば `REQUEST_INVALID` で断る。id は 1 以上の整数。version は 0 以上の整数。PATCH の本文は `version` と、`title` か `status` のちょうど 1 つを持つ。status は `OPEN` か `DONE`。DELETE は `version` を持つ。 | モデル外 (入力検証) | `CreateTodoRequest`、`UpdateTodoRequest`、`TodoChange`、`TodoId` |
-| TODO-R3 | 追加した Todo は、status が `OPEN`、version が 0、createdAt と updatedAt が追加した時刻になる。id は 1 から順に新しく付け、過去に付けた id を再び使わない。 | モデル外 (新しい id は既存の Todo と衝突しない) | `TodoService.create`、`TodoMapper.insert` |
-| TODO-R4 | 変更と削除は、Todo がなければ (存在しない id も、削除済みも) `TODO_NOT_FOUND` で断る。このとき version は比べない。 | モデル (ガード `Decide`) | `TodoWritePolicy.decide` |
-| TODO-R5 | 変更と削除は、読んだ version が最新の version と違えば `TODO_VERSION_CONFLICT` で断る。 | モデル (ガード `Decide`) | `TodoWritePolicy.decide` |
-| TODO-R6 | 受け付けた変更は、受け付けた時点の Todo を土台にしている。つまり、i 番目に受け付けた変更の読んだ version は、それまでに受け付けた変更の数 (i - 1。削除は数えない) と同じである。別の変更が割り込んでいたら受け付けない。判定から書き込みまでの間に別のリクエストが割り込んでも同じ。 | モデル (不変条件 `NoLostUpdate`。守る箇所は書き込みの `CasMatches`) | `TodoMapper.updateIfVersion` の `WHERE id = ? AND version = ?` |
+| TODO-R1 | title は、前後の空白を除いた (Java の `String.strip()` と同じ) 結果が 1〜100 文字 (code point) で、制御文字 (Unicode の Cc) を含まない。満たさなければ `TODO_TITLE_INVALID` で断る。追加と title の変更の両方に適用する。保存する値は、空白を除いたあとの title。 | モデル外 (入力検証: 1 件の入力だけで合否が決まる) | `TodoTitle.of`、`TodoTitleInvalidException` |
+| TODO-R2 | リクエストの形は次のとおり。違えば `REQUEST_INVALID` で断る。id は 1 以上の整数。version は 0 以上の整数。PATCH の本文は `version` と、`title` か `status` のちょうど 1 つを持つ。status は `OPEN` か `DONE`。DELETE は `version` を持つ。 | モデル外 (入力検証) | `TodoController` (`requireVersion`、`toChange`)、`CreateTodoRequest`、`UpdateTodoRequest`、`TodoId`、`GlobalExceptionHandler` |
+| TODO-R3 | 追加した Todo は、status が `OPEN`、version が 0、createdAt と updatedAt が追加した時刻になる。id は 1 から順に新しく付け、過去に付けた id を再び使わない。 | モデル外 (新しい id は既存の Todo と衝突しない) | `TodoService.create`、`TodoMapper.nextId`、`TodoMapper.insert` |
+| TODO-R4 | 変更と削除は、Todo がなければ (存在しない id も、削除済みも) `TODO_NOT_FOUND` で断る。このとき version は比べない。 | モデル (ガード `Decide`) | `TodoWritePolicy.decide` (`NOT_FOUND`)。`TodoService.update` と `delete` が `TodoNotFoundException` にする |
+| TODO-R5 | 変更と削除は、読んだ version が最新の version と違えば `TODO_VERSION_CONFLICT` で断る。 | モデル (ガード `Decide`) | `TodoWritePolicy.decide` (`CONFLICT`)。`TodoVersionConflictException` |
+| TODO-R6 | 受け付けた変更は、受け付けた時点の Todo を土台にしている。つまり、i 番目に受け付けた変更の読んだ version は、それまでに受け付けた変更の数 (i - 1。削除は数えない) と同じである。別の変更が割り込んでいたら受け付けない。判定から書き込みまでの間に別のリクエストが割り込んでも同じ。 | モデル (不変条件 `NoLostUpdate`。守る箇所は書き込みの `CasMatches`) | `TodoMapper.updateIfVersion` と `deleteIfVersion` の `WHERE ... AND version = ?`。0 行なら `TodoVersionConflictException` |
 | TODO-R7 | 受け付けた変更 (title か status の PATCH) は、version をちょうど 1 増やし、updatedAt をその時刻にする。version はそれ以外では増えない。削除は version を変えない。 | モデル (不変条件 `VersionCountsAcceptedWrites`) | `TodoWritePolicy.apply` |
-| TODO-R8 | 断ったリクエストは Todo を何も変えない (version も updatedAt も)。 | モデル (不変条件 `RejectedChangesNothing`) | `TodoMapper.updateIfVersion` が 0 行のとき何もしない |
-| TODO-R9 | 削除を受け付けた Todo は、以後どの操作も `TODO_NOT_FOUND` になり、元に戻らない。 | モデル (不変条件 `DeletedIsFinal`) | `TodoMapper.deleteIfVersion` |
+| TODO-R8 | 断ったリクエストは Todo を何も変えない (version も updatedAt も)。 | モデル (不変条件 `RejectedChangesNothing`) | `TodoMapper.updateIfVersion` と `deleteIfVersion` が 0 行のとき何も書かず、`TodoService` が例外にする (トランザクションはロールバック) |
+| TODO-R9 | 削除を受け付けた Todo は、以後どの操作も `TODO_NOT_FOUND` になり、元に戻らない。 | モデル (不変条件 `DeletedIsFinal`) | `TodoMapper.deleteIfVersion` (行を物理削除)。`updateIfVersion` も行がなければ 0 行 |
 | TODO-R10 | 断るのは、R4 か R5 に当たるときだけ。存在して、読んだ version が最新なら、必ず受け付ける。 | モデル (不変条件 `RejectionIsGenuine`。何も受け付けない実装でも他の不変条件は成り立つので、それを防ぐ) | `TodoWritePolicy.decide` |
-| TODO-R11 | 競合で断られた利用者が読み直して最新の version で操作し直せば、ほかに競合する操作がない限り受け付けられる。競合のたびに読み直す利用者は、いつか必ず終わる。 | モデル (時相性質 `Termination`) | クライアントの再試行 (`frontend/`)。サーバは状態を持たない |
+| TODO-R11 | 競合で断られた利用者が読み直して最新の version で操作し直せば、ほかに競合する操作がない限り受け付けられる。競合のたびに読み直す利用者は、いつか必ず終わる。 | モデル (時相性質 `Termination`) | 画面の再読み込み (`frontend/src/routes/index.tsx`)。サーバは状態を持たない |
 | TODO-R12 | 一覧は、受け付けた変更と削除を反映した最新の状態を返し、何も変えない。 | モデル外 (読み取りだけで状態を変えない) | `TodoMapper.findAll` |
-| TODO-R13 | 判定の順は、R2 (形)、R1 (title)、R4 (存在)、R5 (version) の順。最初に当たったものだけを返す。 | R2 と R1 はモデル外 (入力検証)。R4 と R5 の順はモデル (`Decide`) | `TodoController`、`TodoService`、`TodoWritePolicy.decide` |
-| TODO-R14 | 時刻は注入された `Clock` から取る。updatedAt は createdAt より前にならない。 | モデル外 (1 件の時刻の扱いで、同時実行に依存しない) | `core.time` の `Clock` |
+| TODO-R13 | 判定の順は、R2 (形)、R1 (title)、R4 (存在)、R5 (version) の順。最初に当たったものだけを返す。 | R2 と R1 はモデル外 (入力検証)。R4 と R5 の順はモデル (`Decide`) | `TodoController` (形、title)、`TodoService.update` と `delete` (存在、version)、`TodoWritePolicy.decide` |
+| TODO-R14 | 時刻は注入された `Clock` から取る。updatedAt は createdAt より前にならない。 | モデル外 (1 件の時刻の扱いで、同時実行に依存しない) | `ClockConfig` (`core.time`)、`TodoService` |
 
 ## 5. エラーカタログ
 
@@ -107,7 +137,17 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 | `TODO_TITLE_INVALID` | 400 | title が空、101 文字以上、または制御文字を含む。 | TODO-R1 |
 | `REQUEST_INVALID` | 400 | 本文、id、version、status の形が正しくない。 | TODO-R2 |
 
-エラーの応答は RFC 9457 の problem 形式で、`code` と `detail` を持つ。
+エラーの応答は RFC 9457 の problem 形式で、`code` と `detail` を持つ。たとえば競合 (409) は次の形で返る。
+
+```json
+{
+  "type": "urn:problem-type:todo-version-conflict",
+  "title": "ほかの操作で Todo が変わっています",
+  "status": 409,
+  "detail": "Todo 1 はバージョン 0 を読んだ後に変更されました。一覧を読み直してから、もう一度操作してください。",
+  "code": "TODO_VERSION_CONFLICT"
+}
+```
 
 ## 6. 設計契約に書かれていなかったので決めたこと
 
@@ -123,3 +163,5 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 8. 競合した利用者を自動で再試行はさせない。読み直して操作し直すのは利用者 (画面) に任せる。
 9. 削除は「変更」ではないので version を増やさない。削除のあとに同じ version で来たリクエストを断るのは、行がないこと (TODO-R4) と、書き込みの条件に行の有無を入れること (TODO-R6) の役目になる。モデル化の途中で、この扱いを決めないと R6 と R9 が決まらないと分かったので追加した。
 10. 判定のあと、書き込みまでの間に Todo が削除されていたときは、書き込みが何も更新しないので `TODO_VERSION_CONFLICT` (409) を返す。読み直すと次は `TODO_NOT_FOUND` になる。
+11. `status` は大文字の `OPEN` と `DONE` だけを受け付ける。数値でない id や version、`long` に収まらない数は `REQUEST_INVALID` にする。
+12. 実装したコードと突き合わせて、このメモとの食い違いがないことを確かめた (ルール R1〜R14 と、上の 1〜11)。

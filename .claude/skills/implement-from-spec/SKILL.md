@@ -18,7 +18,7 @@ This repository has no translator, step probe, trace validation, or decision log
 Write the map before editing code, one line per item, into the binding's tables:
 
 - **pure operator** to the method in `todo.domain` that implements it,
-- **label** to its atomic unit: one statement in `backend/src/main/resources/mapper/*.xml`, called once from a `@Transactional` method in `todo.service`,
+- **label** to its atomic unit: one statement in `backend/src/main/resources/mapper/*.xml`, called once from a `@Transactional` method in `todo.service`. A statement outside the model (a new id, an insert) may have its own mapper method; say so in the map,
 - **constant** to the property or field that carries it, or to nothing.
 
 A label that needs two statements, or two labels in one statement, is a design mismatch. Change the code so the units match, or hand back to `formalize-spec`.
@@ -36,18 +36,24 @@ Write each label as one mapper method and one SQL statement. A guard against a r
 ### 4. Tests
 
 - **Rules.** A unit test per rule in the ledger, named for the rule.
-- **Model run in Java.** Extend `TodoWriteInterleavingPropertyTest`, or write the same kind of test for a new model. Clients step through the labels in a random jqwik schedule against the pure operators and `InMemoryTodoMapper`, and every invariant of the safe model is asserted after every step.
-- **SQL agrees with the in-memory table.** Add every changed statement's behaviour to `TodoMapperContract`; it runs against H2 and against `InMemoryTodoMapper`.
+- **Model run in Java.** Extend `TodoWriteInterleavingPropertyTest`, or write the same kind of test for a new model; when it does not exist, build it like this. A jqwik `@Property` takes the choice each client makes (`Pick`) and a random schedule of client indices. A `World` holds the `InMemoryTodoMapper`, one state machine per client (`READ`, `CHECK`, `WRITE`, `FINISH`, `DONE`), and the same history the model keeps (`writes`, `rejections`). Each label is one method that calls the pure operators and one mapper method. After every step it asserts every invariant of the safe model against that history. When the schedule ends, run every client round-robin to `DONE` and assert they all finished (the model's `Termination`).
+- **SQL agrees with the in-memory table.** Add every changed statement's behaviour to `TodoMapperContract`; it runs against H2 and against `InMemoryTodoMapper`. Put `@Transactional` on the abstract contract class itself: on the `@MybatisTest` subclass it does not roll the inherited tests back, and rows leak between tests. `InMemoryTodoMapper` copies the SQL's compare-and-set (a missing row or another version returns 0) and offers `raceBeforeNextWrite`.
 - **The race.** Force the bug model's counterexample deterministically. `InMemoryTodoMapper.raceBeforeNextWrite` runs the competing request between Check and Write (see `TodoServiceUnitTest`).
 - **HTTP.** Each endpoint and error code in `TodoApiIntegrationTest`.
 
-Every test must go **red** when the code it guards is broken: break the guard once, see the test fail, revert.
+Every test must go **red** when the code it guards is broken: break the guard once, see the test fail, revert (`git checkout -- <file>` after committing, so nothing else is lost). Do it for: the version in each write statement's `WHERE`, `decide` accepting everything or nothing, `apply` not raising the version, and the in-memory table's compare-and-set. Record each result. Breaking only the pre-check in `decide` stays green in the Java model run, because the compare-and-set still protects: that is the model's own finding, and a unit test must catch that edit.
+
+**Gotchas.**
+- A MyBatis `<select>` is cached for the life of the transaction's session. A call that must run again in the same transaction (the next id from a sequence) needs `flushCache="true"`.
+- H2 2.4.240: a `CHECK` that compares strings fails with "The database has been closed" once the connection that ran `schema.sql` closes. Constrain the status in Java.
+- Spring Boot 4 package names: `org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc`; `@MybatisTest` brings its own `SpringExtension`, so do not add another.
 
 ### 5. Run the gates until green
 
 1. `./gradlew :backend:spotlessApply`, then `./gradlew :backend:check`. Every check and test passes, `ArchitectureTest` included. Its failure message names the fix.
 2. `./gradlew :backend:pitest`. The mutation score holds at 85% or more. When a mutant survives, add the test that kills it; do not lower the threshold.
 3. When the model changed: `mise run tlc:safe`, `mise run tlc:bug`, `mise run tlc:red-check`.
+4. Smoke test the running application once: start `./gradlew :backend:bootRun --args='--server.port=<free port>'` (port 8080 is often taken by another project; check with `lsof -ti tcp:<port>` and answer with the app's own JSON before trusting the result), call each endpoint with `curl` including one 409, then stop only the process you started.
 
 Done when every gate holds with no edits after them.
 

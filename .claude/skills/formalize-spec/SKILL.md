@@ -7,7 +7,7 @@ description: Model a business rule from specs/ in TLA+ (PlusCal) and prove it wi
 
 The **memo** (`specs/<feature>/requirements.md`) is the source. The **model** in `specs/tla/` is what TLC checks. Code is written from the model afterwards with `implement-from-spec`. This skill ends when the model is **green** on every gate in step 6; implementation is out of scope.
 
-`specs/formal-binding.md` is the **binding**: it names the file or command for every role used below (memo, safe model, bug model, atomic unit, red check, gate). Read it before step 1 and update it whenever a role changes.
+`specs/formal-binding.md` is the **binding**: it names the file or command for every role used below (memo, safe model, bug model, atomic unit, red check, gate). Read it before step 1 and update it whenever a role changes. When it does not exist yet, create it with these sections: Files, Labels (one atomic unit each), Pure operators, Constants, Invariants and their Java checks, Translator, Gates. Mark every gate this repository does not have as `none`.
 
 ## Steps
 
@@ -30,6 +30,8 @@ Write each home into the 置き場所 column of the memo's rule table. Include o
 
 Done when every rule in the ledger has a home.
 
+**State an invariant against a log, not against the code's own answer.** Keep history variables in the model (`writes`: every accepted request with the version it was computed from; `rejections`: every rejection with the row as it was) and write each invariant over them. An invariant that calls `Decide` to judge `Decide` cannot fail. `RejectedChangesNothing` compares the row with the accepted requests replayed on the first row; `RejectionIsGenuine` checks each logged rejection against the row it was made on.
+
 ### 3. Model decisions as pure operators
 
 Put every decision (accept or reject, which error, the next row) in a pure operator in the `define` block: arguments in, value out, no variable written. Steps call these operators. Each one gets a Java twin in `todo.domain` that `implement-from-spec` tests input by input. This repository has no translator, so keep operators small enough to mirror by hand.
@@ -42,19 +44,21 @@ A mismatch is invisible to TLC: the model then proves a system more atomic than 
 
 PlusCal assigns each variable at most once per label; `pcal.trans` reports `Missing label` when a label assigns one twice.
 
+**Fairness and `Termination`.** Write `(*--fair algorithm <Model>` and a plain `process`, not `fair process`: a `fair process` stays fair even after the red check removes `fair` from the algorithm line. `pcal.trans` generates `Termination == <>(\A self \in ProcSet : pc[self] = "Done")` itself; do not define a `Termination` in the `define` block (TLC reports a duplicate definition). List `Termination` under `PROPERTIES` in the `.cfg`.
+
 Done when every label has its named unit in the binding.
 
 ### 5. Keep the bug model honest
 
-The bug model (`TodoBug`) is the safe model with the guard removed and nothing else changed. When the rule protects against a race, the bug model must still show the race. When the guarded invariant is new, point `tlc:bug` in `mise.toml` at it (`expect-violation.sh <Model> <Invariant>`).
+The bug model (`TodoBug`) is the safe model with the guard removed and nothing else changed. When the rule protects against a race, the bug model must still show the race. When the guarded invariant is new, point `tlc:bug` in `mise.toml` at it (`expect-violation.sh <Model> <Invariant>`). List only that invariant in the bug model's `.cfg`, so TLC cannot report another one first. Keep the module and algorithm names equal to the file name.
 
 ### 6. Run the gates until green
 
 1. **Model check (safe).** `mise run tlc:safe` ends with `No error has been found`. Record states generated, distinct states, and depth.
-2. **Red check.** For every new invariant or property, add a case to `specs/tla/red-check.mjs`: the one edit that breaks the place keeping it true (usually a guard; for a temporal property, the fairness). Run `mise run tlc:red-check`; every case prints `RED (ok)`. An invariant that stays green after its edit checks nothing: strengthen it.
+2. **Red check.** For every new invariant or property, add a case to `specs/tla/red-check.mjs` (its `cases` array may be empty on a fresh start; each case is `{ target, property?, edit, from, to }`): the one edit that breaks the place keeping it true (usually a guard; for a temporal property, the `fair` on the algorithm line). The `from` text must occur exactly once in the model's PlusCal source. Run `mise run tlc:red-check`; every case prints `RED (ok)`. An invariant that stays green after its edit checks nothing: strengthen it, or find the second place that also keeps it true and break that as well.
 3. **Model check (bug).** `mise run tlc:bug` reports the expected invariant violated (TLC exit 12).
 4. **Translation committed.** `git diff --exit-code -- specs/tla/` after the safe run.
-5. Write the numbers and the red-check table into `specs/tla/README.md`.
+5. Write the numbers and the red-check table into `specs/tla/README.md` (create it when it does not exist). The bug model stops at the first violation, so its state count varies from run to run with the number of workers; record only the counterexample length.
 
 Done when every gate holds in one run with no edits after it.
 
