@@ -1,19 +1,23 @@
-# 仕様から TLA+、ArchUnit、PITest まで。pstack と Claude Code で Spring Boot の土台を 1 セッションで組んだ記録
+# Todoアプリをフル装備（TLA+、ArchUnit、PITest）で実装してみた！
 
 ![images](https://raw.githubusercontent.com/tis-abe-akira/pstack-boot/main/docs/blog/images/Gemini_Generated_Image_eyecatch.jpeg)
 
-## この記事で書くこと
+## リポジトリ
 
-業務アプリの土台を作るとき、私がほしいガードは次の 4 つです。
+https://github.com/tis-abe-akira/pstack-boot/
+
+## この記事で書いていること
+
+業務アプリの土台を強固にするため、以下の4つが有効かどうかを試してみました。
 
 - 要件と仕様を 1 か所 (`specs/`) に置く。
-- 並行処理のように頭で追い切れないルールは TLA+ で書き、TLC で全状態を検査する。
-- 「この共通部品を使え」という約束を ArchUnit のテストにして、破ったらビルドを落とす。
-- テストの強さを PITest のミューテーションスコアと jqwik のプロパティテストで測る。
+- 並行処理のように頭で追い切れないルールは TLA+ で書き、TLC で全状態を検査する
+- 「この共通部品を使え」という約束を ArchUnit のテストにして、破ったらビルドを落とす
+- テストの強さを PITest のミューテーションスコアと jqwik のプロパティテストで測る
 
-これを Spring Boot 4.1.2 + MyBatis と React + Vite + TanStack Router の構成に入れたくて、Claude Code に pstack プラグインの `/pstack:poteto-mode` で頼みました。動作確認の題材は小さな Todo アプリです。TLA+ と ArchUnit の使い方は、以前作った [spring-tla-overbooking](https://github.com/tis-abe-akira/spring-tla-overbooking) を参考にさせました。
+これを Spring Boot 4.1.2 + MyBatis と React + Vite + TanStack Router の構成に入れたくて、Claude Code に pstack プラグインの `/pstack:poteto-mode` で頼みました。動作確認の題材は小さな Todo アプリです。
 
-結論から書くと、1 セッションで次のところまで進みました。
+試した結果、1 セッションで次のところまで進みました。
 
 | ゲート | 結果 |
 |---|---|
@@ -154,8 +158,8 @@ sequenceDiagram
 
 共通部品は `core` パッケージに置いた 2 つだけです。
 
-- `core.error` はエラーカタログ `ErrorCode` と、RFC 9457 の ProblemDetail を返す `GlobalExceptionHandler` です。
-- `core.time` はアプリ全体で使う `Clock` の Bean です。
+- `core.error` はエラーカタログ `ErrorCode` と、RFC 9457 の ProblemDetail を返す `GlobalExceptionHandler` です
+- `core.time` はアプリ全体で使う `Clock` の Bean です
 
 ```mermaid
 flowchart TB
@@ -193,13 +197,13 @@ static final ArchRule timeComesFromTheClock = noClasses()
 
 ほかのルールは次のとおりです。
 
-- フィールドインジェクションを禁止する。
-- レイヤーの依存方向を守る。web から mapper や JDBC には触らない。
-- `todo.domain` は Spring、MyBatis、jakarta に依存しない。
-- `@Transactional` は service にだけ置く。
-- core の外で汎用例外 (`RuntimeException`、`IllegalStateException` など) を投げない。
-- 例外はすべて `core.error.DomainException` を継承し、`ErrorCode` に登録する。
-- ProblemDetail と問題タイプの URI は `core.error` だけが作る。
+- フィールドインジェクションを禁止する
+- レイヤーの依存方向を守る。web から mapper や JDBC には触らない
+- `todo.domain` は Spring、MyBatis、jakarta に依存しない
+- `@Transactional` は service にだけ置く
+- core の外で汎用例外 (`RuntimeException`、`IllegalStateException` など) を投げない
+- 例外はすべて `core.error.DomainException` を継承し、`ErrorCode` に登録する
+- ProblemDetail と問題タイプの URI は `core.error` だけが作る
 
 ルールが本当に落ちるかも確かめさせました。`TodoService` の `clock.instant()` を `Instant.now()` に書き換えると、`timeComesFromTheClock` が `TodoService.java:39` を指して失敗します。コントローラに `IllegalStateException` を入れた場合と、`TodoMapper` をコントローラに注入した場合も赤になりました。
 
@@ -281,12 +285,19 @@ flowchart TB
 
 ## 分かったこと
 
-- Todo のような小さなアプリでも、同時編集の正しさは TLA+ で書く価値がありました。CAS の SQL 1 行が唯一のガードだという事実は、モデルを書かなければ確かめられませんでした。
-- ArchUnit のメッセージに `Fix:` を書いておくと、人だけでなくエージェントも違反から自分で戻れます。
-- 担当の「全部緑」は出発点にすぎません。ゲートを再実行し、本物のバックエンドにつないで画面で操作したことで、テストでは見えないズレが 2 つ見つかりました。
+- Todo のような小さなアプリでも、同時編集の正しさは TLA+ で書く価値がありました。CAS の SQL 1 行が唯一のガードだという事実は、モデルを書かなければ仕様定義の時点では検証できませんでした
+- ArchUnit のメッセージに `Fix:` を書いておくと、人だけでなくエージェントも違反から自分で戻れます
+- 担当の「オールグリーン」は出発点にすぎません。ゲートを再実行し、本物のバックエンドにつないで画面で操作したことで、テストでは見えないズレが見つかりました
 
-## 残っていること
+---
 
-- CI (`.github/workflows/ci.yml`) はまだ一度も GitHub 上で動かしていない。
-- フロントの画面テストは、インライン編集と削除を自動ではカバーしていない。今回は手で確かめた。
-- 参考リポジトリにある TLA+ から Java を生成する仕組みと、実行ログを TLC で検証する仕組みは入れていない。
+## 参考
+
+- [Qiita:LLM の推論レビューだけに頼らない開発。TLA+ と Java の決定論的ゲートで並行バグを潰す実験記録](https://qiita.com/akiraabe/items/b2fec2e5ac38369d60b9)
+
+- [ArchUnit](https://www.archunit.org/)
+- [jqwik](https://jqwik.net/)
+- [PITest](https://pitest.org/)
+- [pstack](https://github.com/cursor/plugins/tree/main/pstack)
+- [TLA+](https://lamport.azurewebsites.net/tla/tla.html)
+
