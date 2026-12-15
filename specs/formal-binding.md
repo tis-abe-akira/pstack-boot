@@ -19,8 +19,8 @@
 |---|---|
 | `Pick` | none: the client decides what to ask for |
 | `Read` | the client's `GET /api/todos` (`TodoMapper.findAll`); the client keeps the version it saw |
-| `Check` | `TodoMapper.findById` (a SELECT without a lock), then the pure operators `Decide` and `Apply` in `TodoWritePolicy` |
-| `Write` | one statement: `TodoMapper.updateIfVersion` (`UPDATE ... WHERE id = ? AND version = ?`) or `TodoMapper.deleteIfVersion` (`DELETE ... WHERE id = ? AND version = ?`); 0 rows maps to `TODO_VERSION_CONFLICT` |
+| `Check` | `TodoMapper.findById` (a SELECT without a lock), then the pure operators `Decide` and `Apply` in `TodoWritePolicy`, all inside `TodoService.update` / `TodoService.delete` |
+| `Write` | one statement: `TodoMapper.updateIfVersion` (`UPDATE ... WHERE id = ? AND version = ?`) or `TodoMapper.deleteIfVersion` (`DELETE ... WHERE id = ? AND version = ?`), called once from the same `@Transactional` service method; 0 rows maps to `TodoVersionConflictException` (`TODO_VERSION_CONFLICT`) |
 | `Finish` | the client reads the list again after a 409 (`frontend/`) |
 
 The SELECT in `Check` takes no lock, so another request can commit between `Check` and `Write`. TLC tries every such order.
@@ -29,15 +29,16 @@ The SELECT in `Check` takes no lock, so another request can commit between `Chec
 
 | Operator in the model | Method in `todo.domain` |
 |---|---|
-| `Decide(r, q)` | `TodoWritePolicy.decide` |
-| `Apply(r, q)` | `TodoWritePolicy.apply` |
+| `Decide(r, q)` | `TodoWritePolicy.decide(Optional<Todo> current, long expectedVersion)` returns `WriteDecision` (`ACCEPT`, `NOT_FOUND`, `CONFLICT`); the service turns a rejection into `TodoNotFoundException` or `TodoVersionConflictException` |
+| `Apply(r, q)` | `TodoWritePolicy.apply(Todo current, TodoChange change, Instant now)` for a title or status change. A delete has no operator: `deleteIfVersion` removes the row and the version stays as it was |
 | `CasMatches(r, q)` | the `WHERE` clause of the two write statements in `TodoMapper.xml` |
 
 ## Constants
 
 | Constant | Here |
 |---|---|
-| `Clients` | the concurrent requests; `{c1, c2, c3}` in the `.cfg`. Nothing in the code |
+| `Clients` | the concurrent requests; `{c1, c2, c3}` in the `.cfg`. Nothing in the code; `TodoWriteInterleavingPropertyTest` runs 3 clients |
+| `Row0` | the Todo the interleaving test inserts first (`t0`, `OPEN`, version 0) through `TodoMapper.insert` |
 
 ## Invariants and their Java checks
 

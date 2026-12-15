@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.todo.todo.mapper.TodoMapper">
+
+    <select id="findAll" resultType="com.example.todo.todo.mapper.TodoRow">
+        SELECT id, title, status, version, created_at AS createdAt, updated_at AS updatedAt
+          FROM todo
+         ORDER BY id
+    </select>
+
+    <select id="findById" resultType="com.example.todo.todo.mapper.TodoRow">
+        SELECT id, title, status, version, created_at AS createdAt, updated_at AS updatedAt
+          FROM todo
+         WHERE id = #{id}
+    </select>
+
+    <!-- flushCache: a repeated call in one transaction must not return the cached first value. -->
+    <select id="nextId" resultType="long" flushCache="true">
+        SELECT NEXT VALUE FOR todo_id_seq
+    </select>
+
+    <insert id="insert">
+        INSERT INTO todo (id, title, status, version, created_at, updated_at)
+        VALUES (#{row.id}, #{row.title}, #{row.status}, #{row.version}, #{row.createdAt}, #{row.updatedAt})
+    </insert>
+
+    <!-- The compare-and-set of the model's Write: a row that is gone or has another version is not touched. -->
+    <update id="updateIfVersion">
+        UPDATE todo
+           SET title = #{next.title}, status = #{next.status}, version = #{next.version}, updated_at = #{next.updatedAt}
+         WHERE id = #{next.id} AND version = #{expectedVersion}
+    </update>
+
+    <delete id="deleteIfVersion">
+        DELETE FROM todo
+         WHERE id = #{id} AND version = #{expectedVersion}
+    </delete>
+</mapper>
