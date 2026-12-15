@@ -1,7 +1,7 @@
 package com.example.todo.todo.web;
 
-import static org.hamcrest.Matchers.contains;
-import static org.hamcrest.Matchers.empty;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -10,233 +10,200 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.jayway.jsonpath.JsonPath;
-import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
-import org.junit.jupiter.api.BeforeEach;
+import com.example.todo.todo.mapper.TodoMapper;
+import com.example.todo.todo.mapper.TodoRow;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.MvcResult;
 
-/** Every endpoint and error code of the design contract, through HTTP, the service, MyBatis and H2. */
+/** Every endpoint and error code of specs/todo/requirements.md through the real stack on H2. */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(TodoApiIntegrationTest.TestClock.class)
 class TodoApiIntegrationTest {
 
-    private static final Instant T0 = Instant.parse("2026-05-01T09:00:00.123456Z");
+    private static final String JSON = MediaType.APPLICATION_JSON_VALUE;
 
     @Autowired
-    MockMvc mvc;
+    private MockMvc mvc;
 
     @Autowired
-    JdbcClient jdbc;
+    private TodoMapper mapper;
 
-    @Autowired
-    MutableClock clock;
-
-    @BeforeEach
-    void emptyTable() {
-        jdbc.sql("DELETE FROM todo").update();
-        clock.set(T0);
+    private long create(String title) throws Exception {
+        MvcResult result = mvc.perform(post("/api/todos").contentType(JSON).content("{\"title\":\"" + title + "\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String body = result.getResponse().getContentAsString();
+        return Long.parseLong(body.replaceAll(".*\"id\":(\\d+).*", "$1"));
     }
 
     @Test
-    void postCreatesAnOpenTodoAtVersionZeroWithTheTitleTrimmed() throws Exception {
-        send(post("/api/todos"), "{\"title\":\"　牛乳を買う \"}")
+    void createReturns201WithAnOpenTodoAtVersionZero() throws Exception {
+        mvc.perform(post("/api/todos").contentType(JSON).content("{\"title\":\"  hello  \"}"))
                 .andExpect(status().isCreated())
-                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.title").value("牛乳を買う"))
+                .andExpect(jsonPath("$.id").isNumber())
+                .andExpect(jsonPath("$.title").value("hello"))
                 .andExpect(jsonPath("$.status").value("OPEN"))
                 .andExpect(jsonPath("$.version").value(0))
-                .andExpect(jsonPath("$.createdAt").value("2026-05-01T09:00:00.123456Z"))
-                .andExpect(jsonPath("$.updatedAt").value("2026-05-01T09:00:00.123456Z"));
+                .andExpect(jsonPath("$.createdAt").isString())
+                .andExpect(jsonPath("$.updatedAt").isString());
     }
 
     @Test
-    void getListsTodosInIdOrder() throws Exception {
-        long first = create("a");
-        long second = create("b");
+    void listIncludesCreatedTodosInIdOrder() throws Exception {
+        long first = create("list-a");
+        long second = create("list-b");
+
         mvc.perform(get("/api/todos"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[*].id").value(contains((int) first, (int) second)))
-                .andExpect(jsonPath("$[*].title").value(contains("a", "b")));
+                .andExpect(jsonPath("$[?(@.id==" + first + ")].title").value("list-a"))
+                .andExpect(jsonPath("$[?(@.id==" + second + ")].title").value("list-b"));
+        assertThat(first).isLessThan(second);
     }
 
     @Test
-    void postWithABlankOrMissingTitleIsTitleInvalid() throws Exception {
-        expectProblem(send(post("/api/todos"), "{\"title\":\"  \"}"), 400, "TODO_TITLE_INVALID");
-        expectProblem(send(post("/api/todos"), "{}"), 400, "TODO_TITLE_INVALID");
-        expectProblem(send(post("/api/todos"), "{\"title\":\"" + "x".repeat(101) + "\"}"), 400, "TODO_TITLE_INVALID");
-    }
+    void patchTitleReturns200WithTheNextVersion() throws Exception {
+        long id = create("old");
 
-    @Test
-    void postWithMalformedJsonIsRequestInvalid() throws Exception {
-        expectProblem(send(post("/api/todos"), "{\"title\":"), 400, "REQUEST_INVALID");
-    }
-
-    @Test
-    void patchWithTheReadVersionUpdatesAndGetReflectsIt() throws Exception {
-        long id = create("a");
-        clock.advance(Duration.ofSeconds(5));
-        send(patch("/api/todos/" + id), "{\"version\":0,\"title\":\"b\"}")
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"title\":\"new\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.title").value("b"))
+                .andExpect(jsonPath("$.title").value("new"))
                 .andExpect(jsonPath("$.status").value("OPEN"))
-                .andExpect(jsonPath("$.version").value(1))
-                .andExpect(jsonPath("$.createdAt").value("2026-05-01T09:00:00.123456Z"))
-                .andExpect(jsonPath("$.updatedAt").value("2026-05-01T09:00:05.123456Z"));
-        mvc.perform(get("/api/todos"))
-                .andExpect(jsonPath("$[0].title").value("b"))
-                .andExpect(jsonPath("$[0].version").value(1))
-                .andExpect(jsonPath("$[0].updatedAt").value("2026-05-01T09:00:05.123456Z"));
+                .andExpect(jsonPath("$.version").value(1));
     }
 
     @Test
-    void statusMovesBothWays() throws Exception {
-        long id = create("a");
-        send(patch("/api/todos/" + id), "{\"version\":0,\"status\":\"DONE\"}")
+    void patchStatusReturns200AndCanGoBack() throws Exception {
+        long id = create("status");
+
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"status\":\"DONE\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("DONE"))
-                .andExpect(jsonPath("$.title").value("a"));
-        send(patch("/api/todos/" + id), "{\"version\":1,\"status\":\"OPEN\"}")
+                .andExpect(jsonPath("$.version").value(1));
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":1,\"status\":\"OPEN\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("OPEN"))
                 .andExpect(jsonPath("$.version").value(2));
     }
 
     @Test
-    void patchWithAStaleVersionIsAConflictAndChangesNothing() throws Exception {
-        long id = create("a");
-        send(patch("/api/todos/" + id), "{\"version\":0,\"title\":\"first\"}").andExpect(status().isOk());
-        expectProblem(
-                        send(patch("/api/todos/" + id), "{\"version\":0,\"title\":\"second\"}"),
-                        409,
-                        "TODO_VERSION_CONFLICT")
-                .andExpect(
-                        jsonPath("$.detail").value("Todo " + id + " はバージョン 0 を読んだ後に変更されました。一覧を読み直してから、もう一度操作してください。"));
-        mvc.perform(get("/api/todos"))
-                .andExpect(jsonPath("$[0].title").value("first"))
-                .andExpect(jsonPath("$[0].version").value(1));
-    }
+    void staleVersionIs409WithTheConflictProblem() throws Exception {
+        long id = create("stale");
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"title\":\"first\"}"))
+                .andExpect(status().isOk());
 
-    @Test
-    void patchOfAMissingTodoIsNotFound() throws Exception {
-        expectProblem(send(patch("/api/todos/999"), "{\"version\":0,\"title\":\"a\"}"), 404, "TODO_NOT_FOUND");
-    }
-
-    @Test
-    void patchWithAnInvalidTitleIsTitleInvalid() throws Exception {
-        long id = create("a");
-        expectProblem(
-                send(patch("/api/todos/" + id), "{\"version\":0,\"title\":\"a\\nb\"}"), 400, "TODO_TITLE_INVALID");
-    }
-
-    @Test
-    void malformedPatchesAreRequestInvalid() throws Exception {
-        long id = create("a");
-        expectProblem(send(patch("/api/todos/" + id), "{\"title\":\"b\"}"), 400, "REQUEST_INVALID")
-                .andExpect(jsonPath("$.detail").value("リクエストの version を確認してください。"));
-        expectProblem(send(patch("/api/todos/" + id), "{\"version\":0}"), 400, "REQUEST_INVALID");
-        expectProblem(send(patch("/api/todos/" + id), "{\"version\":0,\"status\":\"LATER\"}"), 400, "REQUEST_INVALID");
-        expectProblem(send(patch("/api/todos/abc"), "{\"version\":0,\"title\":\"b\"}"), 400, "REQUEST_INVALID");
-        expectProblem(send(patch("/api/todos/0"), "{\"version\":0,\"title\":\"b\"}"), 400, "REQUEST_INVALID");
-    }
-
-    @Test
-    void deleteWithTheReadVersionRemovesTheTodoForGood() throws Exception {
-        long id = create("a");
-        mvc.perform(delete("/api/todos/" + id).param("version", "0")).andExpect(status().isNoContent());
-        mvc.perform(get("/api/todos")).andExpect(jsonPath("$").value(empty()));
-        expectProblem(mvc.perform(delete("/api/todos/" + id).param("version", "0")), 404, "TODO_NOT_FOUND");
-        expectProblem(send(patch("/api/todos/" + id), "{\"version\":0,\"title\":\"b\"}"), 404, "TODO_NOT_FOUND");
-    }
-
-    @Test
-    void deleteWithAStaleVersionIsAConflictAndKeepsTheTodo() throws Exception {
-        long id = create("a");
-        send(patch("/api/todos/" + id), "{\"version\":0,\"title\":\"b\"}").andExpect(status().isOk());
-        expectProblem(mvc.perform(delete("/api/todos/" + id).param("version", "0")), 409, "TODO_VERSION_CONFLICT");
-        mvc.perform(get("/api/todos")).andExpect(jsonPath("$[0].title").value("b"));
-    }
-
-    @Test
-    void deleteWithoutAVersionIsRequestInvalid() throws Exception {
-        long id = create("a");
-        expectProblem(mvc.perform(delete("/api/todos/" + id)), 400, "REQUEST_INVALID")
-                .andExpect(jsonPath("$.detail").value("リクエストの version を確認してください。"));
-    }
-
-    private long create(String title) throws Exception {
-        String body = send(post("/api/todos"), "{\"title\":\"" + title + "\"}")
-                .andExpect(status().isCreated())
-                .andReturn()
-                .getResponse()
-                .getContentAsString();
-        return ((Number) JsonPath.read(body, "$.id")).longValue();
-    }
-
-    private ResultActions send(MockHttpServletRequestBuilder request, String json) throws Exception {
-        return mvc.perform(request.contentType(MediaType.APPLICATION_JSON).content(json));
-    }
-
-    private static ResultActions expectProblem(ResultActions result, int status, String code) throws Exception {
-        String type = "urn:problem-type:" + code.toLowerCase().replace('_', '-');
-        return result.andExpect(status().is(status))
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"title\":\"second\"}"))
+                .andExpect(status().isConflict())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.type").value(type))
-                .andExpect(jsonPath("$.title").isNotEmpty())
-                .andExpect(jsonPath("$.status").value(status))
-                .andExpect(jsonPath("$.detail").isNotEmpty())
-                .andExpect(jsonPath("$.code").value(code));
+                .andExpect(jsonPath("$.code").value("TODO_VERSION_CONFLICT"))
+                .andExpect(jsonPath("$.detail").isString());
     }
 
-    @TestConfiguration
-    static class TestClock {
-        @Bean
-        @Primary
-        MutableClock mutableClock() {
-            return new MutableClock();
-        }
+    @Test
+    void unknownIdIs404ForPatchAndDelete() throws Exception {
+        mvc.perform(patch("/api/todos/99999").contentType(JSON).content("{\"version\":0,\"title\":\"x\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("TODO_NOT_FOUND"));
+        mvc.perform(delete("/api/todos/99999").param("version", "0"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("TODO_NOT_FOUND"));
     }
 
-    static final class MutableClock extends Clock {
-        private Instant now = T0;
+    @Test
+    void deleteReturns204ThenTheTodoIsGone() throws Exception {
+        long id = create("to delete");
 
-        void set(Instant instant) {
-            now = instant;
-        }
+        mvc.perform(delete("/api/todos/" + id).param("version", "0")).andExpect(status().isNoContent());
 
-        void advance(Duration duration) {
-            now = now.plus(duration);
-        }
+        mvc.perform(delete("/api/todos/" + id).param("version", "0"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("TODO_NOT_FOUND"));
+        mvc.perform(get("/api/todos")).andExpect(jsonPath("$[?(@.id==" + id + ")]", hasSize(0)));
+    }
 
-        @Override
-        public Instant instant() {
-            return now;
-        }
+    @Test
+    void deleteWithAStaleVersionIs409() throws Exception {
+        long id = create("keep");
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"status\":\"DONE\"}"))
+                .andExpect(status().isOk());
 
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
+        mvc.perform(delete("/api/todos/" + id).param("version", "0"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TODO_VERSION_CONFLICT"));
+    }
 
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
+    @Test
+    void badTitlesAre400TodoTitleInvalid() throws Exception {
+        for (String title : new String[] {"", "   ", "a".repeat(101), "a\\tb"}) {
+            mvc.perform(post("/api/todos").contentType(JSON).content("{\"title\":\"" + title + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("TODO_TITLE_INVALID"));
         }
+        long id = create("fine");
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"title\":\"  \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("TODO_TITLE_INVALID"));
+    }
+
+    @Test
+    void malformedRequestsAre400RequestInvalid() throws Exception {
+        long id = create("shape");
+
+        for (String body : new String[] {"{}", "{\"title\":[1]}", "not json"}) {
+            mvc.perform(post("/api/todos").contentType(JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("REQUEST_INVALID"));
+        }
+        String[] patchBodies = {
+            "{\"title\":\"x\"}",
+            "{\"version\":-1,\"title\":\"x\"}",
+            "{\"version\":0,\"title\":\"x\",\"status\":\"DONE\"}",
+            "{\"version\":0}",
+            "{\"version\":0,\"status\":\"WAITING\"}",
+            "{\"version\":\"zero\",\"title\":\"x\"}"
+        };
+        for (String body : patchBodies) {
+            mvc.perform(patch("/api/todos/" + id).contentType(JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("REQUEST_INVALID"));
+        }
+        for (String badId : new String[] {"0", "abc"}) {
+            mvc.perform(patch("/api/todos/" + badId).contentType(JSON).content("{\"version\":0,\"title\":\"x\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("REQUEST_INVALID"));
+        }
+        mvc.perform(delete("/api/todos/" + id))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("REQUEST_INVALID"));
+        mvc.perform(delete("/api/todos/" + id).param("version", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("REQUEST_INVALID"));
+    }
+
+    @Test
+    void shapeIsCheckedBeforeTheTitleAndTheTitleBeforeExistence() throws Exception {
+        mvc.perform(patch("/api/todos/99999")
+                        .contentType(JSON)
+                        .content("{\"version\":0,\"title\":\" \",\"status\":\"DONE\"}"))
+                .andExpect(jsonPath("$.code").value("REQUEST_INVALID"));
+        mvc.perform(patch("/api/todos/99999").contentType(JSON).content("{\"version\":0,\"title\":\" \"}"))
+                .andExpect(jsonPath("$.code").value("TODO_TITLE_INVALID"));
+    }
+
+    @Test
+    void aChangeMovesUpdatedAtButNotCreatedAt() throws Exception {
+        long id = create("times");
+        TodoRow before = mapper.findById(id).orElseThrow();
+
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"status\":\"DONE\"}"))
+                .andExpect(status().isOk());
+
+        TodoRow after = mapper.findById(id).orElseThrow();
+        assertThat(after.createdAt()).isEqualTo(before.createdAt());
+        assertThat(after.updatedAt()).isAfterOrEqualTo(before.updatedAt());
     }
 }

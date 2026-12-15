@@ -1,24 +1,32 @@
 package com.example.todo.todo.domain;
 
-import com.example.todo.todo.exception.TodoNotFoundException;
-import com.example.todo.todo.exception.TodoVersionConflictException;
+import java.time.Instant;
 import java.util.Optional;
 
-/** Pure decisions for writes, mirroring the operators of specs/tla/TodoSafe.tla. */
+/** The pure operators of {@code specs/tla/TodoSafe.tla}: {@code Decide} and {@code Apply}. */
 public final class TodoWritePolicy {
 
     private TodoWritePolicy() {}
 
-    /**
-     * TodoSafe.tla {@code Decide}: a write goes ahead only when the todo exists (else TODO_NOT_FOUND) and still has
-     * the version the client read (else TODO_VERSION_CONFLICT). This check picks the precise error early; the CAS
-     * in TodoMapper.xml is what prevents lost updates between this read and the write.
-     */
-    public static Todo requireWritable(Optional<Todo> current, TodoId id, long expectedVersion) {
-        Todo todo = current.orElseThrow(() -> new TodoNotFoundException(id));
-        if (todo.version() != expectedVersion) {
-            throw new TodoVersionConflictException(id, expectedVersion);
+    /** TODO-R4, R5, R13: a missing Todo is not found before its version is compared. */
+    public static WriteDecision decide(Optional<Todo> current, long expectedVersion) {
+        if (current.isEmpty()) {
+            return WriteDecision.NOT_FOUND;
         }
-        return todo;
+        if (current.get().version() != expectedVersion) {
+            return WriteDecision.CONFLICT;
+        }
+        return WriteDecision.ACCEPT;
+    }
+
+    /** TODO-R7: the Todo after an accepted change; the version rises by one. */
+    public static Todo apply(Todo current, TodoChange change, Instant now) {
+        long nextVersion = current.version() + 1;
+        return switch (change) {
+            case TodoChange.Retitle retitle ->
+                new Todo(current.id(), retitle.title(), current.status(), nextVersion, current.createdAt(), now);
+            case TodoChange.SetStatus setStatus ->
+                new Todo(current.id(), current.title(), setStatus.status(), nextVersion, current.createdAt(), now);
+        };
     }
 }

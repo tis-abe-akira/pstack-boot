@@ -5,7 +5,7 @@ description: Write or update a Japanese business spec in specs/<feature>/require
 
 # Write a business spec
 
-The spec is the first step of the flow in `specs/README.md`. People who decide the rules read it, and so do `formalize-spec` and `implement-from-spec`. `specs/todo/requirements.md` is the model to follow.
+The spec is the first step of the flow in `specs/README.md`. People who decide the rules read it, and so do `formalize-spec` and `implement-from-spec`. When `specs/<feature>/requirements.md` or `specs/todo/requirements.md` exists, follow its layout. When none exists, the section list in step 2 is the whole layout; nothing else is needed.
 
 The project this template comes from generated specs from code with a fact extractor, snapshot hashes, `human-freeze` blocks, and screen manuals. None of that exists here. The spec is written first, and the flow keeps it current: spec, then model, then code.
 
@@ -13,9 +13,11 @@ The project this template comes from generated specs from code with a fact extra
 
 ### 1. Gather the rules
 
-Read the memo or request, the existing `requirements.md`, and, when code already exists, `todo.domain`, `core.error.ErrorCode`, `messages.properties`, and the controllers.
+Read the memo or request, the existing `requirements.md` if there is one, and, when code already exists, `todo.domain`, `core.error.ErrorCode`, `messages.properties`, and the controllers. When code and spec disagree, decide which one states the intended behaviour, change that side, and say which in the hand-off.
 
 Done when you can list every request the feature accepts and every rejection with its HTTP status and error code.
+
+Writing the model often shows a rule the memo left open (for example, whether a delete raises the version). When `formalize-spec` or `implement-from-spec` sends you back, add the decision to section 6, change the affected rows, and keep every ID.
 
 ### 2. Write the document
 
@@ -27,6 +29,8 @@ Write plain business Japanese. Put code, SQL, and TLA+ names only in backticks, 
 4. 業務ルール: a table of ID, ルール, 置き場所, 実装. One rule per row, with every number it depends on (lengths, limits, statuses) and the error code a violation returns. IDs are stable: never renumber, and mark a retired rule 廃止.
 5. エラーカタログ: `code`, HTTP status, when it is returned, related rules.
 6. 設計契約に書かれていなかったので決めたこと: each decision made where the contract or request was silent, so a reviewer can overrule it.
+
+Write it so a person who has not seen the code can read it from the top. Open the はじめに with one concrete scene (two browser tabs editing the same item) before any rule, and give each use case its request, its success and each rejection in one short list. The 実装 column names classes and methods; fill it with the names the code really uses once `implement-from-spec` is done, and leave it as the planned names until then.
 
 ### 3. Give each rule one home
 

@@ -3,9 +3,8 @@ package com.example.todo.todo.domain;
 import com.example.todo.todo.exception.TodoTitleInvalidException;
 
 /**
- * A todo title (TODO-R1): 1 to {@value #MAX_CODE_POINTS} code points, no ISO control characters, no
- * surrounding whitespace. A value of this type is always valid; build one from user input with
- * {@link #parse(String)}.
+ * A title that passed TODO-R1: after {@link String#strip()} it has 1 to 100 code points and no control
+ * character. The stored value is the stripped one.
  */
 public record TodoTitle(String value) {
 
@@ -17,16 +16,19 @@ public record TodoTitle(String value) {
         }
     }
 
-    /** Strips surrounding Unicode whitespace (full-width spaces included), then validates. */
-    public static TodoTitle parse(String raw) {
-        return new TodoTitle(raw == null ? null : raw.strip());
+    /** Strips {@code raw} and checks it; throws {@link TodoTitleInvalidException} when TODO-R1 is not met. */
+    public static TodoTitle of(String raw) {
+        if (raw == null) {
+            throw new TodoTitleInvalidException();
+        }
+        return new TodoTitle(raw.strip());
     }
 
-    private static boolean isValid(String value) {
-        int length = value.codePointCount(0, value.length());
+    private static boolean isValid(String stripped) {
+        int length = stripped.codePointCount(0, stripped.length());
         return length >= 1
                 && length <= MAX_CODE_POINTS
-                && value.strip().equals(value)
-                && value.codePoints().noneMatch(Character::isISOControl);
+                && stripped.equals(stripped.strip())
+                && stripped.codePoints().noneMatch(cp -> Character.getType(cp) == Character.CONTROL);
     }
 }

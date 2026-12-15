@@ -6,22 +6,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.example.todo.core.error.ErrorCode;
 import com.example.todo.core.error.RequestInvalidException;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
+/** TODO-R2: an id is a positive number. */
 class TodoIdUnitTest {
 
     @Test
-    void acceptsOne() {
+    void acceptsOneAndUp() {
         assertThat(new TodoId(1).value()).isEqualTo(1);
+        assertThat(new TodoId(Long.MAX_VALUE).value()).isEqualTo(Long.MAX_VALUE);
     }
 
-    @ParameterizedTest
-    @ValueSource(longs = {0, -1, Long.MIN_VALUE})
-    void rejectsNonPositiveIdsAsInvalidRequests(long value) {
-        assertThatThrownBy(() -> new TodoId(value)).isInstanceOfSatisfying(RequestInvalidException.class, ex -> {
-            assertThat(ex.errorCode()).isEqualTo(ErrorCode.REQUEST_INVALID);
-            assertThat(ex.messageArgs()).containsExactly("id");
+    @Test
+    void rejectsZeroAndNegativeAsRequestInvalid() {
+        assertThatThrownBy(() -> new TodoId(0)).isInstanceOfSatisfying(RequestInvalidException.class, e -> {
+            assertThat(e.errorCode()).isEqualTo(ErrorCode.REQUEST_INVALID);
+            assertThat(e.messageArgs()).containsExactly("id");
         });
+        assertThatThrownBy(() -> new TodoId(-1)).isInstanceOf(RequestInvalidException.class);
     }
 }

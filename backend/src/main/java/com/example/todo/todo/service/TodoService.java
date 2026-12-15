@@ -3,20 +3,25 @@ package com.example.todo.todo.service;
 import com.example.todo.todo.domain.Todo;
 import com.example.todo.todo.domain.TodoChange;
 import com.example.todo.todo.domain.TodoId;
+import com.example.todo.todo.domain.TodoStatus;
 import com.example.todo.todo.domain.TodoTitle;
 import com.example.todo.todo.domain.TodoWritePolicy;
+import com.example.todo.todo.domain.WriteDecision;
+import com.example.todo.todo.exception.TodoNotFoundException;
 import com.example.todo.todo.exception.TodoVersionConflictException;
 import com.example.todo.todo.mapper.TodoMapper;
 import com.example.todo.todo.mapper.TodoRow;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Use cases of specs/todo/requirements.md. A write is TodoSafe.tla's Check (read, then the pure policy) followed
- * by Write (one CAS statement); a CAS that matches no row means another write got in between, so it is a conflict.
+ * Runs the model's labels in order inside one transaction: {@code Check} (findById, then Decide and Apply) and
+ * {@code Write} (one compare-and-set statement). The SELECT takes no lock, so another request can commit between
+ * the two; the statement's WHERE clause is the only thing that stops it (TODO-R6).
  */
 @Service
 public class TodoService {
@@ -31,35 +36,62 @@ public class TodoService {
 
     @Transactional(readOnly = true)
     public List<Todo> list() {
-        return mapper.findAll().stream().map(TodoRow::toTodo).toList();
+        return mapper.findAll().stream().map(TodoService::toTodo).toList();
     }
 
     @Transactional
     public Todo create(TodoTitle title) {
-        Todo todo = Todo.create(new TodoId(mapper.nextId()), title, clock.instant());
-        mapper.insert(TodoRow.of(todo));
-        return todo;
+        Instant now = clock.instant();
+        TodoRow row = new TodoRow(mapper.nextId(), title.value(), TodoStatus.OPEN.name(), 0, now, now);
+        mapper.insert(row);
+        return toTodo(row);
     }
 
     @Transactional
     public Todo update(TodoId id, long expectedVersion, TodoChange change) {
-        Todo next =
-                TodoWritePolicy.requireWritable(find(id), id, expectedVersion).apply(change, clock.instant());
-        if (mapper.updateIfVersion(TodoRow.of(next), expectedVersion) == 0) {
-            throw new TodoVersionConflictException(id, expectedVersion);
+        Todo current = check(id, expectedVersion);
+        Todo next = TodoWritePolicy.apply(current, change, clock.instant());
+        if (mapper.updateIfVersion(toRow(next), expectedVersion) == 0) {
+            throw new TodoVersionConflictException(id.value(), expectedVersion);
         }
         return next;
     }
 
     @Transactional
     public void delete(TodoId id, long expectedVersion) {
-        TodoWritePolicy.requireWritable(find(id), id, expectedVersion);
+        check(id, expectedVersion);
         if (mapper.deleteIfVersion(id.value(), expectedVersion) == 0) {
-            throw new TodoVersionConflictException(id, expectedVersion);
+            throw new TodoVersionConflictException(id.value(), expectedVersion);
         }
     }
 
-    private Optional<Todo> find(TodoId id) {
-        return mapper.findById(id.value()).map(TodoRow::toTodo);
+    private Todo check(TodoId id, long expectedVersion) {
+        Optional<Todo> current = mapper.findById(id.value()).map(TodoService::toTodo);
+        WriteDecision decision = TodoWritePolicy.decide(current, expectedVersion);
+        return switch (decision) {
+            case NOT_FOUND -> throw new TodoNotFoundException(id.value());
+            case CONFLICT -> throw new TodoVersionConflictException(id.value(), expectedVersion);
+            case ACCEPT -> current.orElseThrow();
+        };
+    }
+
+    private static Todo toTodo(TodoRow row) {
+        return new Todo(
+                new TodoId(row.id()),
+                new TodoTitle(row.title()),
+                TodoStatus.valueOf(row.status()),
+                row.version(),
+                row.createdAt(),
+                row.updatedAt());
+    }
+
+    private static TodoRow toRow(Todo todo) {
+        return new TodoRow(
+                todo.id().value(),
+                todo.title().value(),
+                todo.status().name(),
+                todo.version(),
+                todo.createdAt(),
+                todo.updatedAt());
     }
 }

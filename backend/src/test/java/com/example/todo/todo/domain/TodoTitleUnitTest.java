@@ -5,49 +5,53 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.example.todo.todo.exception.TodoTitleInvalidException;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
-import org.junit.jupiter.params.provider.ValueSource;
 
+/** TODO-R1. */
 class TodoTitleUnitTest {
 
     @Test
-    void stripsSurroundingWhitespaceIncludingFullWidthSpaces() {
-        assertThat(TodoTitle.parse(" 　牛乳を買う\t ").value()).isEqualTo("牛乳を買う");
+    void storesTheStrippedValue() {
+        assertThat(TodoTitle.of("  buy milk \t").value()).isEqualTo("buy milk");
     }
 
     @Test
-    void acceptsOneCodePoint() {
-        assertThat(TodoTitle.parse("a").value()).isEqualTo("a");
+    void stripsLikeJavaStripAndKeepsNoBreakSpace() {
+        assertThat(TodoTitle.of("\u2003a\u2003").value()).isEqualTo("a");
+        assertThat(TodoTitle.of("\u00A0a\u00A0").value()).isEqualTo("\u00A0a\u00A0");
     }
 
     @Test
-    void acceptsOneHundredCodePointsEvenWhenTheyAreSurrogatePairs() {
-        String hundredEmoji = "😀".repeat(100);
-        assertThat(hundredEmoji.length()).isEqualTo(200);
-        assertThat(TodoTitle.parse(hundredEmoji).value()).isEqualTo(hundredEmoji);
+    void rejectsNullEmptyAndWhitespaceOnly() {
+        assertThatThrownBy(() -> TodoTitle.of(null)).isInstanceOf(TodoTitleInvalidException.class);
+        assertThatThrownBy(() -> TodoTitle.of("")).isInstanceOf(TodoTitleInvalidException.class);
+        assertThatThrownBy(() -> TodoTitle.of(" \t\n ")).isInstanceOf(TodoTitleInvalidException.class);
     }
 
     @Test
-    void rejectsOneHundredAndOneCodePoints() {
-        assertThatThrownBy(() -> TodoTitle.parse("あ".repeat(101))).isInstanceOf(TodoTitleInvalidException.class);
-    }
-
-    @ParameterizedTest
-    @NullAndEmptySource
-    @ValueSource(strings = {"   ", "　　"})
-    void rejectsMissingOrBlankInput(String raw) {
-        assertThatThrownBy(() -> TodoTitle.parse(raw)).isInstanceOf(TodoTitleInvalidException.class);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"a\nb", "a\tb", "a\u0000b", "a\u007fb", "a\u0085b"})
-    void rejectsControlCharactersInside(String raw) {
-        assertThatThrownBy(() -> TodoTitle.parse(raw)).isInstanceOf(TodoTitleInvalidException.class);
+    void acceptsExactlyOneHundredCodePoints() {
+        assertThat(TodoTitle.of("a".repeat(100)).value()).hasSize(100);
+        assertThatThrownBy(() -> TodoTitle.of("a".repeat(101))).isInstanceOf(TodoTitleInvalidException.class);
     }
 
     @Test
-    void constructorRejectsUnstrippedValues() {
+    void countsCodePointsNotChars() {
+        String emoji = "\uD83D\uDE00";
+
+        assertThat(TodoTitle.of(emoji.repeat(100)).value()).hasSize(200);
+        assertThatThrownBy(() -> TodoTitle.of(emoji.repeat(101))).isInstanceOf(TodoTitleInvalidException.class);
+    }
+
+    @Test
+    void rejectsControlCharactersAnywhere() {
+        assertThatThrownBy(() -> TodoTitle.of("a\tb")).isInstanceOf(TodoTitleInvalidException.class);
+        assertThatThrownBy(() -> TodoTitle.of("a\nb")).isInstanceOf(TodoTitleInvalidException.class);
+        assertThatThrownBy(() -> TodoTitle.of("a\u0000")).isInstanceOf(TodoTitleInvalidException.class);
+        assertThatThrownBy(() -> TodoTitle.of("\u0085x")).isInstanceOf(TodoTitleInvalidException.class);
+    }
+
+    @Test
+    void theConstructorRefusesAValueThatWasNotStripped() {
         assertThatThrownBy(() -> new TodoTitle(" a")).isInstanceOf(TodoTitleInvalidException.class);
+        assertThatThrownBy(() -> new TodoTitle(null)).isInstanceOf(TodoTitleInvalidException.class);
     }
 }

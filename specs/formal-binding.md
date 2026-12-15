@@ -1,50 +1,46 @@
 # Formal binding: Todo
 
-`.claude/skills/formalize-spec` と `.claude/skills/implement-from-spec` は、パスやコマンドを役割の名前 (memo、safe model、atomic unit、gate など) で呼ぶ。この文書は、各役割がこのリポジトリのどのファイルとコマンドに当たるかを決める。役割がないものは `none` と書き、ゲートが `none` の項目はレポートで **not covered** として報告する。
+`.claude/skills/formalize-spec` と `.claude/skills/implement-from-spec` は、パスやコマンドを役割の名前で呼ぶ。この表が、その役割がこのリポジトリで何を指すかを決める。役割が変わったらここを直す。
 
-## Specification
-
-| Role | Here |
-|---|---|
-| memo (natural-language rules, the source) | `specs/todo/requirements.md` (流れと判定基準は `specs/README.md`) |
-| safe model | `specs/tla/TodoSafe.tla`, config `specs/tla/TodoSafe.cfg` |
-| bug model (the race without the guard) | `specs/tla/TodoBug.tla`, config `specs/tla/TodoBug.cfg` |
-| model folder (for the committed-translation check) | `specs/tla/` |
-| red check (one breaking edit per invariant) | `specs/tla/red-check.mjs` |
-
-## Implementation
+## Files
 
 | Role | Here |
 |---|---|
-| implementation module | `backend` (Java 25, Spring Boot 4.1.2, MyBatis 3.5, H2) |
-| pure-operator home | `backend/src/main/java/com/example/todo/todo/domain/` |
-| atomic units | SQL statements in `backend/src/main/resources/mapper/TodoMapper.xml`, one transaction per method of `todo/service/TodoService` |
-| constants | `Clients` is the number of concurrent browser tabs; no configuration property carries it |
-| step probe | none |
-| decision log | none |
-| unit / property tests | JUnit 5, jqwik |
+| memo (business rules) | `specs/todo/requirements.md` |
+| safe model | `specs/tla/TodoSafe.tla`, `specs/tla/TodoSafe.cfg` |
+| bug model | `specs/tla/TodoBug.tla`, `specs/tla/TodoBug.cfg` (the safe model with the version removed from the write's condition) |
+| model run and numbers | `specs/tla/README.md` |
+| red check script | `specs/tla/red-check.mjs` |
+| TLC runner | `specs/tla/run-tlc.sh` |
 
-### Labels and their atomic units
+## Labels (one atomic unit each)
 
-`findById` は行ロックを取らない。そのため Check と Write は同じトランザクションの中でも別の原子単位であり、その間にほかのクライアントの書き込みがコミットできる。
-
-| Label | Atomic unit |
+| Label | Atomic unit in the implementation |
 |---|---|
-| `Read` | the client's `GET /api/todos`, which runs `TodoMapper.findAll` (`SELECT ... ORDER BY id`) |
-| `Check` | `TodoMapper.findById` (`SELECT ... WHERE id = ?`), then `TodoWritePolicy.requireWritable` and `Todo.apply` in `TodoService.update` or `TodoService.delete` |
-| `Write` | one CAS statement: `TodoMapper.updateIfVersion` (`UPDATE ... WHERE id = ? AND version = ?`) or `TodoMapper.deleteIfVersion` (`DELETE ... WHERE id = ? AND version = ?`). 0 rows means 409 |
-| `Finish` | the client's reaction to 409 (read again and retry). No server unit |
+| `Pick` | none: the client decides what to ask for |
+| `Read` | the client's `GET /api/todos` (`TodoMapper.findAll`); the client keeps the version it saw |
+| `Check` | `TodoMapper.findById` (a SELECT without a lock), then the pure operators `Decide` and `Apply` in `TodoWritePolicy`, all inside `TodoService.update` / `TodoService.delete` |
+| `Write` | one statement: `TodoMapper.updateIfVersion` (`UPDATE ... WHERE id = ? AND version = ?`) or `TodoMapper.deleteIfVersion` (`DELETE ... WHERE id = ? AND version = ?`), called once from the same `@Transactional` service method; 0 rows maps to `TodoVersionConflictException` (`TODO_VERSION_CONFLICT`) |
+| `Finish` | the client reads the list again after a 409 (`frontend/`) |
 
-### Pure operators and their code
+The SELECT in `Check` takes no lock, so another request can commit between `Check` and `Write`. TLC tries every such order.
 
-| Operator | Code |
+## Pure operators
+
+| Operator in the model | Method in `todo.domain` |
 |---|---|
-| `MakeRequest` | the PATCH or DELETE request the frontend builds from the row it read |
-| `Decide` | `TodoWritePolicy.requireWritable` (`accept` returns the todo, `notfound` throws `TodoNotFoundException`, `conflict` throws `TodoVersionConflictException`) |
-| `CasMatches` | `WHERE id = ... AND version = #{expectedVersion}` in `mapper/TodoMapper.xml`. A deleted row matches no `WHERE id = ?`, which is the `r.exists` conjunct |
-| `Apply` | `Todo.apply` for retitle and toggle, `TodoMapper.deleteIfVersion` for delete |
+| `Decide(r, q)` | `TodoWritePolicy.decide(Optional<Todo> current, long expectedVersion)` returns `WriteDecision` (`ACCEPT`, `NOT_FOUND`, `CONFLICT`); the service turns a rejection into `TodoNotFoundException` or `TodoVersionConflictException` |
+| `Apply(r, q)` | `TodoWritePolicy.apply(Todo current, TodoChange change, Instant now)` for a title or status change. A delete has no operator: `deleteIfVersion` removes the row and the version stays as it was |
+| `CasMatches(r, q)` | the `WHERE` clause of the two write statements in `TodoMapper.xml` |
 
-### Java stand-ins for the model
+## Constants
+
+| Constant | Here |
+|---|---|
+| `Clients` | the concurrent requests; `{c1, c2, c3}` in the `.cfg`. Nothing in the code; `TodoWriteInterleavingPropertyTest` runs 3 clients |
+| `Row0` | the Todo the interleaving test inserts first (`t0`, `OPEN`, version 0) through `TodoMapper.insert` |
+
+## Invariants and their Java checks
 
 | Role | Here |
 |---|---|
@@ -79,4 +75,4 @@ This project has no translator. Pure operators are checked by unit tests and by 
 | regenerate translator output | none | |
 | trace validation | none | |
 | log verifier | none | |
-| reader-facing spec fresh | none | |
+| reader-facing spec freshness | none | |

@@ -11,99 +11,170 @@ import com.example.todo.todo.domain.TodoTitle;
 import com.example.todo.todo.exception.TodoNotFoundException;
 import com.example.todo.todo.exception.TodoVersionConflictException;
 import com.example.todo.todo.mapper.InMemoryTodoMapper;
-import com.example.todo.todo.mapper.TodoRow;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Optional;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
+/** TODO-R3 to R10 through the service, including the race the bug model of the TLA+ spec shows. */
 class TodoServiceUnitTest {
 
-    private static final Instant NOW = Instant.parse("2026-03-04T05:06:07Z");
+    private static final Instant T0 = Instant.parse("2026-03-04T05:06:07Z");
 
     private final InMemoryTodoMapper mapper = new InMemoryTodoMapper();
-    private final TodoService service = new TodoService(mapper, Clock.fixed(NOW, ZoneOffset.UTC));
+    private final TodoService service = new TodoService(mapper, Clock.fixed(T0, ZoneOffset.UTC));
+
+    private Todo created(String title) {
+        return service.create(TodoTitle.of(title));
+    }
 
     private static TodoChange retitle(String title) {
-        return new TodoChange(Optional.of(new TodoTitle(title)), Optional.empty());
+        return new TodoChange.Retitle(TodoTitle.of(title));
     }
 
-    private Optional<Todo> stored(TodoId id) {
-        return mapper.findById(id.value()).map(TodoRow::toTodo);
-    }
-
-    @Test
-    void createStoresAnOpenTodoAtVersionZero() {
-        Todo created = service.create(new TodoTitle("a"));
-        assertThat(created).isEqualTo(new Todo(new TodoId(1), new TodoTitle("a"), TodoStatus.OPEN, 0, NOW, NOW));
-        assertThat(service.list()).containsExactly(created);
+    private static TodoChange status(TodoStatus status) {
+        return new TodoChange.SetStatus(status);
     }
 
     @Test
-    void listReturnsTodosInIdOrder() {
-        Todo first = service.create(new TodoTitle("a"));
-        Todo second = service.create(new TodoTitle("b"));
-        assertThat(service.list()).containsExactly(first, second);
+    void createdTodoIsOpenAtVersionZeroWithTheClockTime() {
+        Todo todo = created("  first ");
+
+        assertThat(todo.title().value()).isEqualTo("first");
+        assertThat(todo.status()).isEqualTo(TodoStatus.OPEN);
+        assertThat(todo.version()).isZero();
+        assertThat(todo.createdAt()).isEqualTo(T0);
+        assertThat(todo.updatedAt()).isEqualTo(T0);
     }
 
     @Test
-    void updateWithTheReadVersionStoresAndReturnsTheNextTodo() {
-        Todo created = service.create(new TodoTitle("a"));
-        Todo updated = service.update(created.id(), 0, retitle("b"));
-        assertThat(updated.title()).isEqualTo(new TodoTitle("b"));
-        assertThat(updated.version()).isEqualTo(1);
-        assertThat(stored(created.id())).contains(updated);
+    void idsAreNewAndNeverReusedAfterADelete() {
+        Todo a = created("a");
+        service.delete(a.id(), 0);
+        Todo b = created("b");
+
+        assertThat(b.id().value()).isGreaterThan(a.id().value());
     }
 
     @Test
-    void updateWithAStaleVersionIsAConflictAndChangesNothing() {
-        Todo created = service.create(new TodoTitle("a"));
-        Todo first = service.update(created.id(), 0, retitle("first"));
-        assertThatThrownBy(() -> service.update(created.id(), 0, retitle("second")))
-                .isInstanceOf(TodoVersionConflictException.class);
-        assertThat(stored(created.id())).contains(first);
+    void listReturnsTodosByIdWithoutTheDeletedOnes() {
+        Todo a = created("a");
+        Todo b = created("b");
+        Todo c = created("c");
+        service.delete(b.id(), 0);
+
+        assertThat(service.list()).containsExactly(a, c);
     }
 
     @Test
-    void updateOfAMissingTodoIsNotFound() {
-        assertThatThrownBy(() -> service.update(new TodoId(99), 0, retitle("a")))
-                .isInstanceOf(TodoNotFoundException.class);
+    void listOfNothingIsEmpty() {
+        assertThat(service.list()).isEmpty();
     }
 
     @Test
-    void writeThatLandsBetweenCheckAndWriteWinsAndTheLaterOneIsAConflict() {
-        Todo created = service.create(new TodoTitle("a"));
-        mapper.raceBeforeNextWrite(() -> service.update(created.id(), 0, retitle("racer")));
-        assertThatThrownBy(() -> service.update(created.id(), 0, retitle("slow")))
-                .isInstanceOf(TodoVersionConflictException.class);
-        assertThat(stored(created.id())).map(Todo::title).contains(new TodoTitle("racer"));
+    void acceptedChangeStoresTheNextRowAndReturnsIt() {
+        Todo todo = created("old");
+
+        Todo changed = service.update(todo.id(), 0, retitle("new"));
+
+        assertThat(changed.title().value()).isEqualTo("new");
+        assertThat(changed.version()).isEqualTo(1);
+        assertThat(service.list()).containsExactly(changed);
     }
 
     @Test
-    void deleteWithTheReadVersionRemovesTheTodo() {
-        Todo created = service.create(new TodoTitle("a"));
-        service.delete(created.id(), 0);
-        assertThat(stored(created.id())).isEmpty();
+    void changesChainWhenEachUsesTheVersionItRead() {
+        Todo todo = created("t");
+
+        Todo first = service.update(todo.id(), 0, retitle("one"));
+        Todo second = service.update(todo.id(), 1, status(TodoStatus.DONE));
+
+        assertThat(second.version()).isEqualTo(2);
+        assertThat(second.title()).isEqualTo(first.title());
+        assertThat(second.status()).isEqualTo(TodoStatus.DONE);
     }
 
     @Test
-    void deleteWithAStaleVersionIsAConflictAndKeepsTheTodo() {
-        Todo created = service.create(new TodoTitle("a"));
-        assertThatThrownBy(() -> service.delete(created.id(), 1)).isInstanceOf(TodoVersionConflictException.class);
-        assertThat(stored(created.id())).contains(created);
+    void updateOfAMissingTodoIsNotFoundWhateverTheVersion() {
+        assertThatThrownBy(() -> service.update(new TodoId(99), 5, retitle("x")))
+                .isInstanceOfSatisfying(
+                        TodoNotFoundException.class,
+                        e -> assertThat(e.messageArgs()).containsExactly(99L));
+    }
+
+    @Test
+    void updateWithAnotherVersionIsAConflictAndChangesNothing() {
+        Todo todo = created("t");
+        Todo changed = service.update(todo.id(), 0, retitle("one"));
+
+        assertThatThrownBy(() -> service.update(todo.id(), 0, retitle("two")))
+                .isInstanceOfSatisfying(
+                        TodoVersionConflictException.class,
+                        e -> assertThat(e.messageArgs())
+                                .containsExactly(todo.id().value(), 0L));
+        assertThat(service.list()).containsExactly(changed);
+    }
+
+    @Test
+    void deleteRemovesTheTodoAndLaterOperationsAreNotFound() {
+        Todo todo = created("t");
+
+        service.delete(todo.id(), 0);
+
+        assertThat(service.list()).isEmpty();
+        assertThatThrownBy(() -> service.update(todo.id(), 0, retitle("x"))).isInstanceOf(TodoNotFoundException.class);
+        assertThatThrownBy(() -> service.delete(todo.id(), 0)).isInstanceOf(TodoNotFoundException.class);
+    }
+
+    @Test
+    void deleteWithAnotherVersionIsAConflictAndKeepsTheTodo() {
+        Todo todo = created("t");
+        Todo changed = service.update(todo.id(), 0, retitle("one"));
+
+        assertThatThrownBy(() -> service.delete(todo.id(), 0)).isInstanceOf(TodoVersionConflictException.class);
+        assertThat(service.list()).containsExactly(changed);
     }
 
     @Test
     void deleteOfAMissingTodoIsNotFound() {
-        assertThatThrownBy(() -> service.delete(new TodoId(99), 0)).isInstanceOf(TodoNotFoundException.class);
+        assertThatThrownBy(() -> service.delete(new TodoId(5), 3)).isInstanceOf(TodoNotFoundException.class);
+    }
+
+    /** The counterexample of TodoBug: c2 commits between the Check and the Write of c1. */
+    @Test
+    void aWriteThatLostTheRaceIsRejectedAndTheWinnersChangeSurvives() {
+        Todo todo = created("t0");
+        mapper.raceBeforeNextWrite(() -> service.update(todo.id(), 0, status(TodoStatus.DONE)));
+
+        assertThatThrownBy(() -> service.update(todo.id(), 0, retitle("c1")))
+                .isInstanceOf(TodoVersionConflictException.class);
+
+        List<Todo> rows = service.list();
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).title().value()).isEqualTo("t0");
+        assertThat(rows.get(0).status()).isEqualTo(TodoStatus.DONE);
+        assertThat(rows.get(0).version()).isEqualTo(1);
     }
 
     @Test
-    void deleteRacedByAnUpdateIsAConflictAndKeepsTheUpdate() {
-        Todo created = service.create(new TodoTitle("a"));
-        mapper.raceBeforeNextWrite(() -> service.update(created.id(), 0, retitle("racer")));
-        assertThatThrownBy(() -> service.delete(created.id(), 0)).isInstanceOf(TodoVersionConflictException.class);
-        assertThat(stored(created.id())).map(Todo::version).contains(1L);
+    void aDeleteThatLostTheRaceIsRejectedAndTheTodoSurvives() {
+        Todo todo = created("t0");
+        mapper.raceBeforeNextWrite(() -> service.update(todo.id(), 0, retitle("winner")));
+
+        assertThatThrownBy(() -> service.delete(todo.id(), 0)).isInstanceOf(TodoVersionConflictException.class);
+
+        assertThat(service.list()).hasSize(1);
+    }
+
+    @Test
+    void aChangeAfterAConcurrentDeleteIsRejectedAndTheTodoStaysDeleted() {
+        Todo todo = created("t0");
+        mapper.raceBeforeNextWrite(() -> service.delete(todo.id(), 0));
+
+        assertThatThrownBy(() -> service.update(todo.id(), 0, retitle("late")))
+                .isInstanceOf(TodoVersionConflictException.class);
+
+        assertThat(service.list()).isEmpty();
     }
 }

@@ -1,45 +1,58 @@
 package com.example.todo.todo.domain;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.example.todo.core.error.ErrorCode;
-import com.example.todo.todo.exception.TodoNotFoundException;
-import com.example.todo.todo.exception.TodoVersionConflictException;
 import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
-/** One test per outcome of TodoSafe.tla Decide: accept, conflict, notfound. */
+/** TODO-R4, R5, R7, R10, R13: the pure operators {@code Decide} and {@code Apply} of the model. */
 class TodoWritePolicyUnitTest {
 
-    private static final TodoId ID = new TodoId(7);
-    private static final Todo AT_VERSION_3 =
-            new Todo(ID, new TodoTitle("a"), TodoStatus.OPEN, 3, Instant.EPOCH, Instant.EPOCH);
+    private static final Instant CREATED = Instant.parse("2026-01-01T00:00:00Z");
+    private static final Instant NOW = Instant.parse("2026-01-02T00:00:00Z");
 
-    @Test
-    void acceptsTheVersionTheClientRead() {
-        assertThat(TodoWritePolicy.requireWritable(Optional.of(AT_VERSION_3), ID, 3))
-                .isEqualTo(AT_VERSION_3);
+    private static Todo todo(long version) {
+        return new Todo(new TodoId(7), TodoTitle.of("title"), TodoStatus.OPEN, version, CREATED, CREATED);
     }
 
     @Test
-    void rejectsAnOlderOrNewerVersionAsConflict() {
-        for (long stale : new long[] {2, 4}) {
-            assertThatThrownBy(() -> TodoWritePolicy.requireWritable(Optional.of(AT_VERSION_3), ID, stale))
-                    .isInstanceOfSatisfying(TodoVersionConflictException.class, ex -> {
-                        assertThat(ex.errorCode()).isEqualTo(ErrorCode.TODO_VERSION_CONFLICT);
-                        assertThat(ex.messageArgs()).containsExactly(7L, stale);
-                    });
-        }
+    void aMissingTodoIsNotFoundWhateverTheVersion() {
+        assertThat(TodoWritePolicy.decide(Optional.empty(), 0)).isEqualTo(WriteDecision.NOT_FOUND);
+        assertThat(TodoWritePolicy.decide(Optional.empty(), 9)).isEqualTo(WriteDecision.NOT_FOUND);
     }
 
     @Test
-    void rejectsAMissingTodoAsNotFound() {
-        assertThatThrownBy(() -> TodoWritePolicy.requireWritable(Optional.empty(), ID, 3))
-                .isInstanceOfSatisfying(TodoNotFoundException.class, ex -> {
-                    assertThat(ex.errorCode()).isEqualTo(ErrorCode.TODO_NOT_FOUND);
-                    assertThat(ex.messageArgs()).containsExactly(7L);
-                });
+    void anotherVersionIsAConflictInBothDirections() {
+        assertThat(TodoWritePolicy.decide(Optional.of(todo(3)), 2)).isEqualTo(WriteDecision.CONFLICT);
+        assertThat(TodoWritePolicy.decide(Optional.of(todo(3)), 4)).isEqualTo(WriteDecision.CONFLICT);
+    }
+
+    @Test
+    void theSameVersionIsAccepted() {
+        assertThat(TodoWritePolicy.decide(Optional.of(todo(3)), 3)).isEqualTo(WriteDecision.ACCEPT);
+        assertThat(TodoWritePolicy.decide(Optional.of(todo(0)), 0)).isEqualTo(WriteDecision.ACCEPT);
+    }
+
+    @Test
+    void retitleRaisesTheVersionByOneAndSetsUpdatedAt() {
+        Todo next = TodoWritePolicy.apply(todo(3), new TodoChange.Retitle(TodoTitle.of("new")), NOW);
+
+        assertThat(next).isEqualTo(new Todo(new TodoId(7), TodoTitle.of("new"), TodoStatus.OPEN, 4, CREATED, NOW));
+    }
+
+    @Test
+    void statusChangeRaisesTheVersionByOneAndKeepsTheTitle() {
+        Todo next = TodoWritePolicy.apply(todo(0), new TodoChange.SetStatus(TodoStatus.DONE), NOW);
+
+        assertThat(next).isEqualTo(new Todo(new TodoId(7), TodoTitle.of("title"), TodoStatus.DONE, 1, CREATED, NOW));
+    }
+
+    @Test
+    void theSameValueIsStillAChange() {
+        Todo next = TodoWritePolicy.apply(todo(2), new TodoChange.SetStatus(TodoStatus.OPEN), NOW);
+
+        assertThat(next.version()).isEqualTo(3);
+        assertThat(next.updatedAt()).isEqualTo(NOW);
     }
 }

@@ -19,34 +19,35 @@ const model = readFileSync(join(here, "TodoSafe.tla"), "utf8").replace(
 );
 const constants = readFileSync(join(here, "TodoSafe.cfg"), "utf8").split("INVARIANTS")[0];
 
+// One case per invariant or property: { target, property?, edit, from, to }.
 const cases = [
   {
     target: "NoLostUpdate",
-    edit: "Write: CAS without the version (UPDATE ... WHERE id = ?)",
+    edit: "Write: the compare-and-set no longer compares the version",
     from: "CasMatches(r, q) == r.exists /\\ r.version = q.expected",
     to: "CasMatches(r, q) == r.exists",
   },
   {
     target: "VersionCountsAcceptedWrites",
-    edit: "Apply: retitle does not increment version",
-    from: "[r EXCEPT !.title = q.title, !.version = r.version + 1]",
-    to: "[r EXCEPT !.title = q.title]",
+    edit: "Apply: a title change does not raise the version",
+    from: 'q.kind = "title"  -> [r EXCEPT !.title = q.title, !.version = r.version + 1]',
+    to: 'q.kind = "title"  -> [r EXCEPT !.title = q.title]',
   },
   {
     target: "DeletedIsFinal",
-    edit: "Write: CAS ignores that the row was deleted (soft delete without the flag in WHERE)",
+    edit: "Write: the compare-and-set no longer requires that the row exists",
     from: "CasMatches(r, q) == r.exists /\\ r.version = q.expected",
     to: "CasMatches(r, q) == r.version = q.expected",
   },
   {
     target: "RejectedChangesNothing",
-    edit: "Write: a failed CAS still stores the computed row",
-    from: 'else\n            outcome := "conflict";',
-    to: 'else\n            row := next;\n            outcome := "conflict";',
+    edit: "Write: a failed compare-and-set still stores the computed row",
+    from: 'outcome := "conflict";',
+    to: 'outcome := "conflict";\n                row := nxt;',
   },
   {
     target: "RejectionIsGenuine",
-    edit: "Decide: never accepts (always 409)",
+    edit: "Decide: never accepts (always conflict)",
     from: 'ELSE "accept"',
     to: 'ELSE "conflict"',
   },

@@ -1,6 +1,6 @@
 CREATE SEQUENCE IF NOT EXISTS todo_id_seq START WITH 1;
 
--- status has no CHECK (status IN ('OPEN', 'DONE')): in H2 2.4.240 a CHECK that compares strings fails with
+-- status has no CHECK on its strings: in H2 2.4.240 a CHECK that compares strings fails with
 -- "The database has been closed" once the connection that ran this script is closed. TodoStatus constrains it.
 CREATE TABLE IF NOT EXISTS todo (
     id         BIGINT PRIMARY KEY,

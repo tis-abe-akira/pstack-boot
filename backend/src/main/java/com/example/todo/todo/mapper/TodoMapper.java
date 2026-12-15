@@ -5,21 +5,27 @@ import java.util.Optional;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
-/** SQL lives in src/main/resources/mapper/TodoMapper.xml. Each method is one statement. */
+/**
+ * One method is one SQL statement, and so one atomic unit of {@code specs/tla/TodoSafe.tla} (see
+ * specs/formal-binding.md). {@code updateIfVersion} and {@code deleteIfVersion} are the compare-and-set of
+ * the model's {@code Write} label: they touch a row only when it exists with the expected version.
+ */
 @Mapper
 public interface TodoMapper {
 
+    /** The model's {@code Read}: every Todo, by id. */
     List<TodoRow> findAll();
 
+    /** The SELECT of the model's {@code Check}; it takes no lock. */
     Optional<TodoRow> findById(@Param("id") long id);
 
     long nextId();
 
-    void insert(TodoRow row);
+    void insert(@Param("row") TodoRow row);
 
-    /** CAS: writes {@code next} only if the row still has {@code expectedVersion}. Returns the rows updated, 0 or 1. */
+    /** The model's {@code Write} for a change. Returns the number of rows updated: 1, or 0 when the CAS failed. */
     int updateIfVersion(@Param("next") TodoRow next, @Param("expectedVersion") long expectedVersion);
 
-    /** CAS: deletes the row only if it still has {@code expectedVersion}. Returns the rows deleted, 0 or 1. */
+    /** The model's {@code Write} for a delete. Returns the number of rows deleted: 1, or 0 when the CAS failed. */
     int deleteIfVersion(@Param("id") long id, @Param("expectedVersion") long expectedVersion);
 }
