@@ -88,8 +88,8 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 | TODO-R3 | 追加した Todo は、status が `OPEN`、version が 0、createdAt と updatedAt が追加した時刻になる。id は 1 から順に新しく付け、過去に付けた id を再び使わない。 | モデル外 (新しい id は既存の Todo と衝突しない) | `TodoService.create`、`TodoMapper.insert` |
 | TODO-R4 | 変更と削除は、Todo がなければ (存在しない id も、削除済みも) `TODO_NOT_FOUND` で断る。このとき version は比べない。 | モデル (ガード `Decide`) | `TodoWritePolicy.decide` |
 | TODO-R5 | 変更と削除は、読んだ version が最新の version と違えば `TODO_VERSION_CONFLICT` で断る。 | モデル (ガード `Decide`) | `TodoWritePolicy.decide` |
-| TODO-R6 | 受け付けた変更は、受け付けた時点の Todo を土台にしている。つまり、i 番目に受け付けた変更の読んだ version は i - 1 である。別の変更が割り込んでいたら受け付けない。判定から書き込みまでの間に別のリクエストが割り込んでも同じ。 | モデル (不変条件 `NoLostUpdate`。守る箇所は書き込みの `CasMatches`) | `TodoMapper.updateIfVersion` の `WHERE id = ? AND version = ?` |
-| TODO-R7 | 受け付けた変更は、version をちょうど 1 増やし、updatedAt をその時刻にする。version はそれ以外では増えない。 | モデル (不変条件 `VersionCountsAcceptedWrites`) | `TodoWritePolicy.apply` |
+| TODO-R6 | 受け付けた変更は、受け付けた時点の Todo を土台にしている。つまり、i 番目に受け付けた変更の読んだ version は、それまでに受け付けた変更の数 (i - 1。削除は数えない) と同じである。別の変更が割り込んでいたら受け付けない。判定から書き込みまでの間に別のリクエストが割り込んでも同じ。 | モデル (不変条件 `NoLostUpdate`。守る箇所は書き込みの `CasMatches`) | `TodoMapper.updateIfVersion` の `WHERE id = ? AND version = ?` |
+| TODO-R7 | 受け付けた変更 (title か status の PATCH) は、version をちょうど 1 増やし、updatedAt をその時刻にする。version はそれ以外では増えない。削除は version を変えない。 | モデル (不変条件 `VersionCountsAcceptedWrites`) | `TodoWritePolicy.apply` |
 | TODO-R8 | 断ったリクエストは Todo を何も変えない (version も updatedAt も)。 | モデル (不変条件 `RejectedChangesNothing`) | `TodoMapper.updateIfVersion` が 0 行のとき何もしない |
 | TODO-R9 | 削除を受け付けた Todo は、以後どの操作も `TODO_NOT_FOUND` になり、元に戻らない。 | モデル (不変条件 `DeletedIsFinal`) | `TodoMapper.deleteIfVersion` |
 | TODO-R10 | 断るのは、R4 か R5 に当たるときだけ。存在して、読んだ version が最新なら、必ず受け付ける。 | モデル (不変条件 `RejectionIsGenuine`。何も受け付けない実装でも他の不変条件は成り立つので、それを防ぐ) | `TodoWritePolicy.decide` |
@@ -121,3 +121,5 @@ Todo アプリは、利用者が自分のやることを一覧にして、追加
 6. 本文に未知の項目があっても無視する。
 7. 判定の順は R13 のとおり。404 と 409 では、404 を先にする。存在しない Todo の version は比べない。
 8. 競合した利用者を自動で再試行はさせない。読み直して操作し直すのは利用者 (画面) に任せる。
+9. 削除は「変更」ではないので version を増やさない。削除のあとに同じ version で来たリクエストを断るのは、行がないこと (TODO-R4) と、書き込みの条件に行の有無を入れること (TODO-R6) の役目になる。モデル化の途中で、この扱いを決めないと R6 と R9 が決まらないと分かったので追加した。
+10. 判定のあと、書き込みまでの間に Todo が削除されていたときは、書き込みが何も更新しないので `TODO_VERSION_CONFLICT` (409) を返す。読み直すと次は `TODO_NOT_FOUND` になる。

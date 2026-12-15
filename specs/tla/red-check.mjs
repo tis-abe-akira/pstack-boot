@@ -20,7 +20,45 @@ const model = readFileSync(join(here, "TodoSafe.tla"), "utf8").replace(
 const constants = readFileSync(join(here, "TodoSafe.cfg"), "utf8").split("INVARIANTS")[0];
 
 // One case per invariant or property: { target, property?, edit, from, to }.
-const cases = [];
+const cases = [
+  {
+    target: "NoLostUpdate",
+    edit: "Write: the compare-and-set no longer compares the version",
+    from: "CasMatches(r, q) == r.exists /\\ r.version = q.expected",
+    to: "CasMatches(r, q) == r.exists",
+  },
+  {
+    target: "VersionCountsAcceptedWrites",
+    edit: "Apply: a title change does not raise the version",
+    from: 'q.kind = "title"  -> [r EXCEPT !.title = q.title, !.version = r.version + 1]',
+    to: 'q.kind = "title"  -> [r EXCEPT !.title = q.title]',
+  },
+  {
+    target: "DeletedIsFinal",
+    edit: "Write: the compare-and-set no longer requires that the row exists",
+    from: "CasMatches(r, q) == r.exists /\\ r.version = q.expected",
+    to: "CasMatches(r, q) == r.version = q.expected",
+  },
+  {
+    target: "RejectedChangesNothing",
+    edit: "Write: a failed compare-and-set still stores the computed row",
+    from: 'outcome := "conflict";',
+    to: 'outcome := "conflict";\n                row := nxt;',
+  },
+  {
+    target: "RejectionIsGenuine",
+    edit: "Decide: never accepts (always conflict)",
+    from: 'ELSE "accept"',
+    to: 'ELSE "conflict"',
+  },
+  {
+    target: "Termination",
+    property: true,
+    edit: "no fairness: a client may stop forever",
+    from: "(*--fair algorithm TodoSafe",
+    to: "(*--algorithm TodoSafe",
+  },
+];
 
 let failures = 0;
 for (const c of cases) {
