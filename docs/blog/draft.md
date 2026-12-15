@@ -1,6 +1,6 @@
 # 仕様から TLA+、ArchUnit、PITest まで。pstack と Claude Code で Spring Boot の土台を 1 セッションで組んだ記録
 
-> 下書き。数値はすべて 2026-12-15 にこのリポジトリで実行した結果。
+![images](https://raw.githubusercontent.com/tis-abe-akira/pstack-boot/main/docs/blog/images/Gemini_Generated_Image_eyecatch.jpeg)
 
 ## この記事で書くこと
 
@@ -23,7 +23,7 @@
 | TLC `TodoBug` | 終了コード 12。`NoLostUpdate` 違反の反例 7 状態 |
 | frontend | `tsc --noEmit` 成功、vitest 30 テスト成功 |
 
-![完成した Todo 画面](images/01-todo-list.jpg)
+![完成した Todo 画面](https://raw.githubusercontent.com/tis-abe-akira/pstack-boot/main/docs/blog/images/01-todo-list.jpg)
 
 ## 準備は 3 行
 
@@ -239,15 +239,15 @@ curl -s -X PATCH localhost:28080/api/todos/1 \
 
 画面はまだ version 0 を持っています。その状態でタイトルを書き換えて保存します。
 
-![古い version のまま編集している画面](images/02-edit-stale.jpg)
+![古い version のまま編集している画面](https://raw.githubusercontent.com/tis-abe-akira/pstack-boot/main/docs/blog/images/02-edit-stale.jpg)
 
 サーバは 409 と `code: TODO_VERSION_CONFLICT` を返します。画面には衝突のメッセージが出て、一覧が読み込み直されます。編集中の入力は消えずに残ります。
 
-![409 の衝突メッセージ](images/03-conflict-409.jpg)
+![409 の衝突メッセージ](https://raw.githubusercontent.com/tis-abe-akira/pstack-boot/main/docs/blog/images/03-conflict-409.jpg)
 
 キャンセルすると、もう一方のクライアントが保存した「牛乳とパンを買う」が見えます。
 
-![読み込み直した一覧](images/04-reloaded.jpg)
+![読み込み直した一覧](https://raw.githubusercontent.com/tis-abe-akira/pstack-boot/main/docs/blog/images/04-reloaded.jpg)
 
 ## 2 人のエージェントに分けて作らせた
 
@@ -273,7 +273,7 @@ flowchart TB
 
 1 つ目は、タイトルの空白除去のルールです。バックエンドは Java の `String.strip()` を使います。フロントエンドは JavaScript の `String.prototype.trim()` を使っていました。`trim()` は NBSP (U+00A0) も消しますが、`strip()` は消しません。そのため、同じ入力をフロントは受け付け、バックは別の値として保存する可能性がありました。フロントに `stripTitle` を足し、0 から U+10FFFF までのすべての code point で、Java の `Character.isWhitespace` と空白と判定する文字の集合が一致することをスクリプトで確かめました。
 
-![空白だけの入力はその場でエラーになる](images/05-title-validation.jpg)
+![空白だけの入力はその場でエラーになる](https://raw.githubusercontent.com/tis-abe-akira/pstack-boot/main/docs/blog/images/05-title-validation.jpg)
 
 2 つ目はポートです。この PC では 8080 番を別のアプリが使っていました。Vite の proxy は 8080 番に固定されていたので、`/api` が別のアプリに届いていました。proxy の転送先を `API_PROXY_TARGET` 環境変数で変えられるようにしました。
 
