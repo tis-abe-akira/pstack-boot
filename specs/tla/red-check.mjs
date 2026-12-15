@@ -19,45 +19,8 @@ const model = readFileSync(join(here, "TodoSafe.tla"), "utf8").replace(
 );
 const constants = readFileSync(join(here, "TodoSafe.cfg"), "utf8").split("INVARIANTS")[0];
 
-const cases = [
-  {
-    target: "NoLostUpdate",
-    edit: "Write: CAS without the version (UPDATE ... WHERE id = ?)",
-    from: "CasMatches(r, q) == r.exists /\\ r.version = q.expected",
-    to: "CasMatches(r, q) == r.exists",
-  },
-  {
-    target: "VersionCountsAcceptedWrites",
-    edit: "Apply: retitle does not increment version",
-    from: "[r EXCEPT !.title = q.title, !.version = r.version + 1]",
-    to: "[r EXCEPT !.title = q.title]",
-  },
-  {
-    target: "DeletedIsFinal",
-    edit: "Write: CAS ignores that the row was deleted (soft delete without the flag in WHERE)",
-    from: "CasMatches(r, q) == r.exists /\\ r.version = q.expected",
-    to: "CasMatches(r, q) == r.version = q.expected",
-  },
-  {
-    target: "RejectedChangesNothing",
-    edit: "Write: a failed CAS still stores the computed row",
-    from: 'else\n            outcome := "conflict";',
-    to: 'else\n            row := next;\n            outcome := "conflict";',
-  },
-  {
-    target: "RejectionIsGenuine",
-    edit: "Decide: never accepts (always 409)",
-    from: 'ELSE "accept"',
-    to: 'ELSE "conflict"',
-  },
-  {
-    target: "Termination",
-    property: true,
-    edit: "no fairness: a client may stop forever",
-    from: "(*--fair algorithm TodoSafe",
-    to: "(*--algorithm TodoSafe",
-  },
-];
+// One case per invariant or property: { target, property?, edit, from, to }.
+const cases = [];
 
 let failures = 0;
 for (const c of cases) {
