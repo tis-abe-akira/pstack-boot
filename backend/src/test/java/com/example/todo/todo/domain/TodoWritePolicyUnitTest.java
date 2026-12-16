@@ -16,6 +16,42 @@ class TodoWritePolicyUnitTest {
         return new Todo(new TodoId(7), TodoTitle.of("title"), TodoStatus.OPEN, version, CREATED, CREATED);
     }
 
+    private static Todo done(long version) {
+        return new Todo(new TodoId(7), TodoTitle.of("title"), TodoStatus.DONE, version, CREATED, CREATED);
+    }
+
+    private static final TodoChange RETITLE = new TodoChange.Retitle(TodoTitle.of("new"));
+    private static final TodoChange REOPEN = new TodoChange.SetStatus(TodoStatus.OPEN);
+    private static final TodoChange FINISH = new TodoChange.SetStatus(TodoStatus.DONE);
+
+    @Test
+    void aTitleChangeOnADoneTodoIsLocked() {
+        assertThat(TodoWritePolicy.decide(Optional.of(done(2)), 2, RETITLE)).isEqualTo(WriteDecision.LOCKED);
+    }
+
+    @Test
+    void aTitleChangeOnAnOpenTodoIsAccepted() {
+        assertThat(TodoWritePolicy.decide(Optional.of(todo(2)), 2, RETITLE)).isEqualTo(WriteDecision.ACCEPT);
+    }
+
+    @Test
+    void statusChangesAreAcceptedOnADoneTodoIncludingTheSameValue() {
+        assertThat(TodoWritePolicy.decide(Optional.of(done(2)), 2, REOPEN)).isEqualTo(WriteDecision.ACCEPT);
+        assertThat(TodoWritePolicy.decide(Optional.of(done(2)), 2, FINISH)).isEqualTo(WriteDecision.ACCEPT);
+    }
+
+    @Test
+    void aDeleteIsNotLockedByDone() {
+        assertThat(TodoWritePolicy.decide(Optional.of(done(2)), 2)).isEqualTo(WriteDecision.ACCEPT);
+    }
+
+    @Test
+    void notFoundAndConflictComeBeforeLocked() {
+        assertThat(TodoWritePolicy.decide(Optional.empty(), 0, RETITLE)).isEqualTo(WriteDecision.NOT_FOUND);
+        assertThat(TodoWritePolicy.decide(Optional.of(done(2)), 1, RETITLE)).isEqualTo(WriteDecision.CONFLICT);
+        assertThat(TodoWritePolicy.decide(Optional.of(done(2)), 3, RETITLE)).isEqualTo(WriteDecision.CONFLICT);
+    }
+
     @Test
     void aMissingTodoIsNotFoundWhateverTheVersion() {
         assertThat(TodoWritePolicy.decide(Optional.empty(), 0)).isEqualTo(WriteDecision.NOT_FOUND);

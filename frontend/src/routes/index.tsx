@@ -37,6 +37,11 @@ function describeFailure(error: ApiError): { text: string; reload: boolean } {
         text: '他の人がこのTODOを先に変更しました。最新の一覧を読み込み直したので、内容を確認してもう一度操作してください。',
         reload: true,
       };
+    case 'TODO_ALREADY_DONE':
+      return {
+        text: '完了したTODOのタイトルは変えられません。先に未完了に戻してください。',
+        reload: true,
+      };
     case 'TODO_NOT_FOUND':
       return { text: 'このTODOはすでに削除されています。一覧を読み込み直しました。', reload: true };
     case 'TODO_TITLE_INVALID':
@@ -107,7 +112,8 @@ function TodoPage() {
       ) : (
         <ul className="todos">
           {visible.map((todo) => (
-            <TodoItem key={todo.id} todo={todo} busy={busy} runWrite={runWrite} />
+            // The status is part of the key so an open edit form is dropped when the todo becomes done (TODO-R15).
+            <TodoItem key={`${todo.id}-${todo.status}`} todo={todo} busy={busy} runWrite={runWrite} />
           ))}
         </ul>
       )}
@@ -154,7 +160,12 @@ function TodoItem({ todo, busy, runWrite }: { todo: Todo; busy: boolean; runWrit
         }
       />
       <span className="title">{todo.title}</span>
-      <button type="button" disabled={busy} onClick={() => setEditing(true)}>
+      <button
+        type="button"
+        disabled={busy || done}
+        title={done ? '完了したTODOのタイトルは変えられません' : undefined}
+        onClick={() => setEditing(true)}
+      >
         編集
       </button>
       <button

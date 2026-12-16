@@ -12,6 +12,7 @@ import java.util.Locale;
 public enum ErrorCode {
     TODO_NOT_FOUND(404),
     TODO_VERSION_CONFLICT(409),
+    TODO_ALREADY_DONE(409),
     TODO_TITLE_INVALID(400),
     REQUEST_INVALID(400);
 

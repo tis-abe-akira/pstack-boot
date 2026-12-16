@@ -29,7 +29,7 @@ The SELECT in `Check` takes no lock, so another request can commit between `Chec
 
 | Operator in the model | Method in `todo.domain` |
 |---|---|
-| `Decide(r, q)` | `TodoWritePolicy.decide(Optional<Todo> current, long expectedVersion)` returns `WriteDecision` (`ACCEPT`, `NOT_FOUND`, `CONFLICT`); the service turns a rejection into `TodoNotFoundException` or `TodoVersionConflictException` |
+| `Decide(r, q)` | `TodoWritePolicy.decide(Optional<Todo> current, long expectedVersion, TodoChange change)` for a change, and `decide(current, expectedVersion)` for a delete (no `locked`). Both return `WriteDecision` (`ACCEPT`, `NOT_FOUND`, `CONFLICT`, `LOCKED`); the service turns a rejection into `TodoNotFoundException`, `TodoVersionConflictException` or `TodoAlreadyDoneException` (`TODO_ALREADY_DONE`, 409). The order is the model's: not found, conflict, locked |
 | `Apply(r, q)` | `TodoWritePolicy.apply(Todo current, TodoChange change, Instant now)` for a title or status change. A delete has no operator: `deleteIfVersion` removes the row and the version stays as it was |
 | `CasMatches(r, q)` | the `WHERE` clause of the two write statements in `TodoMapper.xml` |
 

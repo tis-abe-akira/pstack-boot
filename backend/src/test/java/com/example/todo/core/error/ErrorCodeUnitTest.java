@@ -17,6 +17,7 @@ class ErrorCodeUnitTest {
     void statusesMatchTheDesignContract() {
         assertThat(ErrorCode.TODO_NOT_FOUND.httpStatus()).isEqualTo(404);
         assertThat(ErrorCode.TODO_VERSION_CONFLICT.httpStatus()).isEqualTo(409);
+        assertThat(ErrorCode.TODO_ALREADY_DONE.httpStatus()).isEqualTo(409);
         assertThat(ErrorCode.TODO_TITLE_INVALID.httpStatus()).isEqualTo(400);
         assertThat(ErrorCode.REQUEST_INVALID.httpStatus()).isEqualTo(400);
     }

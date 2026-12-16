@@ -195,6 +195,38 @@ class TodoApiIntegrationTest {
     }
 
     @Test
+    void aDoneTodoTitleIsLockedUntilItIsReopened() throws Exception {
+        long id = create("lock");
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"status\":\"DONE\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":1,\"title\":\"late\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("TODO_ALREADY_DONE"))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:todo-already-done"));
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":1,\"status\":\"OPEN\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(2));
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":2,\"title\":\"on time\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("on time"));
+    }
+
+    @Test
+    void theDoneLockComesAfterTheVersionAndTitleChecksAndDoesNotBlockDelete() throws Exception {
+        long id = create("order");
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"status\":\"DONE\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":0,\"title\":\"x\"}"))
+                .andExpect(jsonPath("$.code").value("TODO_VERSION_CONFLICT"));
+        mvc.perform(patch("/api/todos/" + id).contentType(JSON).content("{\"version\":1,\"title\":\"  \"}"))
+                .andExpect(jsonPath("$.code").value("TODO_TITLE_INVALID"));
+        mvc.perform(delete("/api/todos/" + id).param("version", "1")).andExpect(status().isNoContent());
+    }
+
+    @Test
     void aChangeMovesUpdatedAtButNotCreatedAt() throws Exception {
         long id = create("times");
         TodoRow before = mapper.findById(id).orElseThrow();

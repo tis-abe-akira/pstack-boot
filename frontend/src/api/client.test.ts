@@ -110,6 +110,14 @@ describe('updateTodo', () => {
     });
   });
 
+  it('409: TODO_ALREADY_DONE', async () => {
+    stubFetch(problem(409, 'TODO_ALREADY_DONE', 'done'));
+    expect(await updateTodo({ id: one.id, version: 1, change: { title: title('new') } })).toEqual({
+      ok: false,
+      error: { code: 'TODO_ALREADY_DONE', detail: 'done' },
+    });
+  });
+
   it('a problem with an unknown code is UNEXPECTED and keeps the detail', async () => {
     stubFetch(problem(409, 'SOMETHING_NEW', 'new rule'));
     expect(await updateTodo({ id: one.id, version: 0, change: { status: 'DONE' } })).toEqual({

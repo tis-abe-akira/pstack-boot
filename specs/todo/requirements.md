@@ -66,6 +66,7 @@ sequenceDiagram
 | 読んだ version | 利用者の画面が最後に読み込んだ Todo の version。変更と削除のリクエストに添える。 |
 | 競合 | 読んだ version が、Todo の最新の version と違うこと。 |
 | 削除済み | 削除を受け付けた Todo。一覧に出ず、以後どの操作も `TODO_NOT_FOUND` になる。 |
+| 完了済み | status が `DONE` の Todo。title は変えられない (TODO-R15)。status を `OPEN` に戻せば、また変えられる。 |
 
 ## 3. ユースケース
 
@@ -89,14 +90,15 @@ sequenceDiagram
 `PATCH /api/todos/{id}` 本文 `{ "version": n, "title": "..." }`。
 
 - 成功: 200。title を新しい値にし、version を 1 増やした Todo を返す。
-- 拒否: 本文または id の形が正しくない (400 `REQUEST_INVALID`)。title が条件を満たさない (400 `TODO_TITLE_INVALID`)。Todo がない (404 `TODO_NOT_FOUND`)。競合 (409 `TODO_VERSION_CONFLICT`)。
+- 拒否: 本文または id の形が正しくない (400 `REQUEST_INVALID`)。title が条件を満たさない (400 `TODO_TITLE_INVALID`)。Todo がない (404 `TODO_NOT_FOUND`)。競合 (409 `TODO_VERSION_CONFLICT`)。Todo が完了済み (`DONE`) (409 `TODO_ALREADY_DONE`)。
+- 例: 完了にした Todo の題名は直せない。直したいときは、先に status を `OPEN` に戻す (UC-4)。
 
 ### UC-4 完了にする、未完了に戻す
 
 `PATCH /api/todos/{id}` 本文 `{ "version": n, "status": "DONE" }` (または `"OPEN"`)。
 
 - 成功: 200。status を新しい値にし、version を 1 増やした Todo を返す。
-- 拒否: UC-3 のうち title に関するものを除いた 3 つ (`REQUEST_INVALID`、`TODO_NOT_FOUND`、`TODO_VERSION_CONFLICT`)。
+- 拒否: UC-3 のうち title に関するものを除いた 3 つ (`REQUEST_INVALID`、`TODO_NOT_FOUND`、`TODO_VERSION_CONFLICT`)。完了済みでも、status の変更は受け付ける (`DONE` を `OPEN` に戻せる)。
 - 例: version 1 の Todo に `{ "version": 1, "status": "DONE" }` を送ると、status が `DONE`、version が 2 の Todo が返る。同じ操作をもう一度 `{ "version": 1, ... }` で送ると、version は 2 に進んでいるので 409 になる。
 
 ### UC-5 削除する
@@ -122,11 +124,12 @@ sequenceDiagram
 | TODO-R7 | 受け付けた変更 (title か status の PATCH) は、version をちょうど 1 増やし、updatedAt をその時刻にする。version はそれ以外では増えない。削除は version を変えない。 | モデル (不変条件 `VersionCountsAcceptedWrites`) | `TodoWritePolicy.apply` |
 | TODO-R8 | 断ったリクエストは Todo を何も変えない (version も updatedAt も)。 | モデル (不変条件 `RejectedChangesNothing`) | `TodoMapper.updateIfVersion` と `deleteIfVersion` が 0 行のとき何も書かず、`TodoService` が例外にする (トランザクションはロールバック) |
 | TODO-R9 | 削除を受け付けた Todo は、以後どの操作も `TODO_NOT_FOUND` になり、元に戻らない。 | モデル (不変条件 `DeletedIsFinal`) | `TodoMapper.deleteIfVersion` (行を物理削除)。`updateIfVersion` も行がなければ 0 行 |
-| TODO-R10 | 断るのは、R4 か R5 に当たるときだけ。存在して、読んだ version が最新なら、必ず受け付ける。 | モデル (不変条件 `RejectionIsGenuine`。何も受け付けない実装でも他の不変条件は成り立つので、それを防ぐ) | `TodoWritePolicy.decide` |
+| TODO-R10 | 断るのは、R4、R5、R15 のどれかに当たるときだけ。存在して、読んだ version が最新で、(title の変更なら) 完了済みでなければ、必ず受け付ける。 | モデル (不変条件 `RejectionIsGenuine`。何も受け付けない実装でも他の不変条件は成り立つので、それを防ぐ) | `TodoWritePolicy.decide` |
 | TODO-R11 | 競合で断られた利用者が読み直して最新の version で操作し直せば、ほかに競合する操作がない限り受け付けられる。競合のたびに読み直す利用者は、いつか必ず終わる。 | モデル (時相性質 `Termination`) | 画面の再読み込み (`frontend/src/routes/index.tsx`)。サーバは状態を持たない |
 | TODO-R12 | 一覧は、受け付けた変更と削除を反映した最新の状態を返し、何も変えない。 | モデル外 (読み取りだけで状態を変えない) | `TodoMapper.findAll` |
-| TODO-R13 | 判定の順は、R2 (形)、R1 (title)、R4 (存在)、R5 (version) の順。最初に当たったものだけを返す。 | R2 と R1 はモデル外 (入力検証)。R4 と R5 の順はモデル (`Decide`) | `TodoController` (形、title)、`TodoService.update` と `delete` (存在、version)、`TodoWritePolicy.decide` |
+| TODO-R13 | 判定の順は、R2 (形)、R1 (title)、R4 (存在)、R5 (version)、R15 (完了済み) の順。最初に当たったものだけを返す。 | R2 と R1 はモデル外 (入力検証)。R4、R5、R15 の順はモデル (`Decide`) | `TodoController` (形、title)、`TodoService.update` と `delete` (存在、version)、`TodoWritePolicy.decide` |
 | TODO-R14 | 時刻は注入された `Clock` から取る。updatedAt は createdAt より前にならない。 | モデル外 (1 件の時刻の扱いで、同時実行に依存しない) | `ClockConfig` (`core.time`)、`TodoService` |
+| TODO-R15 | 完了済み (status が `DONE`) の Todo の title は変えられない。title の変更は `TODO_ALREADY_DONE` で断る。status の変更 (`OPEN` に戻す、`DONE` のまま `DONE` にする) と削除は、完了済みでも受け付ける。判定は R4、R5 のあとに行う。受け付けた title の変更は、必ず status が `OPEN` の Todo に対するものである。 | モデル (ガード `Decide`、不変条件 `NoTitleChangeWhenDone`) | `TodoWritePolicy.decide` (`LOCKED`)、`TodoAlreadyDoneException` |
 
 ## 5. エラーカタログ
 
@@ -134,6 +137,7 @@ sequenceDiagram
 |---|---|---|---|
 | `TODO_NOT_FOUND` | 404 | 変更または削除の対象の Todo がない (存在しない、削除済み)。 | TODO-R4、TODO-R9 |
 | `TODO_VERSION_CONFLICT` | 409 | 読んだ version が最新と違う。判定と書き込みの間に別の変更が入った場合も含む。 | TODO-R5、TODO-R6 |
+| `TODO_ALREADY_DONE` | 409 | 完了済み (`DONE`) の Todo の title を変えようとした。 | TODO-R15 |
 | `TODO_TITLE_INVALID` | 400 | title が空、101 文字以上、または制御文字を含む。 | TODO-R1 |
 | `REQUEST_INVALID` | 400 | 本文、id、version、status の形が正しくない。 | TODO-R2 |
 
@@ -164,4 +168,7 @@ sequenceDiagram
 9. 削除は「変更」ではないので version を増やさない。削除のあとに同じ version で来たリクエストを断るのは、行がないこと (TODO-R4) と、書き込みの条件に行の有無を入れること (TODO-R6) の役目になる。モデル化の途中で、この扱いを決めないと R6 と R9 が決まらないと分かったので追加した。
 10. 判定のあと、書き込みまでの間に Todo が削除されていたときは、書き込みが何も更新しないので `TODO_VERSION_CONFLICT` (409) を返す。読み直すと次は `TODO_NOT_FOUND` になる。
 11. `status` は大文字の `OPEN` と `DONE` だけを受け付ける。数値でない id や version、`long` に収まらない数は `REQUEST_INVALID` にする。
-12. 実装したコードと突き合わせて、このメモとの食い違いがないことを確かめた (ルール R1〜R14 と、上の 1〜11)。
+12. 実装したコードと突き合わせて、このメモとの食い違いがないことを確かめた (ルール R1〜R15 と、上の 1〜15)。
+13. 完了済みの Todo の title は、status を `OPEN` に戻してから直す。`DONE` の Todo に同じ title を送る変更も、title の変更なので `TODO_ALREADY_DONE` で断る。
+14. `TODO_ALREADY_DONE` は HTTP 409 にする。競合と同じ 409 だが、読み直しても直らないので、画面は別のエラーとして扱える。判定は version の比較のあとに行う。古い画面の利用者には、まず「読み直してください」と伝えるため。画面 (`frontend/`) は、完了済みの Todo の「編集」ボタンを押せなくし、サーバから `TODO_ALREADY_DONE` が返ったときは一覧を読み直して編集フォームを閉じる。
+15. 判定のあと、書き込みまでの間に別の操作が Todo を `DONE` にしたときは、version が変わっているので `TODO_VERSION_CONFLICT` になる (`TODO_ALREADY_DONE` にはならない)。読み直すと、次は `TODO_ALREADY_DONE` になる。
