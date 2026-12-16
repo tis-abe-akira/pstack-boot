@@ -28,6 +28,11 @@ function renderAt(path: string) {
 }
 
 describe('todo list page', () => {
+  async function itemOf(text: string): Promise<HTMLElement> {
+    const item = (await screen.findByText(text)).closest('li');
+    if (item === null) throw new Error(`no list item for ${text}`);
+    return item;
+  }
   const returnBook = todoJson({ id: 2, title: '本を返す', status: 'DONE' });
   const todos: TodoJson[] = [todoJson({ id: 1, title: '牛乳を買う', version: 2 }), returnBook];
 
@@ -72,6 +77,38 @@ describe('todo list page', () => {
       url: '/api/todos/1',
       body: { version: 2, status: 'DONE' },
     });
+    expect(calls.filter((call) => call.method === 'GET')).toHaveLength(2);
+  });
+
+  it('disables 編集 on a done todo', async () => {
+    stubServer(() => jsonResponse(200, todos));
+    renderAt('/');
+
+    expect(within(await itemOf('牛乳を買う')).getByRole('button', { name: '編集' })).toBeEnabled();
+    expect(within(await itemOf('本を返す')).getByRole('button', { name: '編集' })).toBeDisabled();
+  });
+
+  it('on 409 TODO_ALREADY_DONE shows the lock message, closes the form and reloads', async () => {
+    let current = todos;
+    const calls = stubServer((method) => {
+      if (method === 'PATCH') {
+        current = [todoJson({ id: 1, title: '牛乳を買う', status: 'DONE', version: 3 }), returnBook];
+        return problem(409, 'TODO_ALREADY_DONE', 'done');
+      }
+      return jsonResponse(200, current);
+    });
+    renderAt('/');
+
+    await userEvent.click(within(await itemOf('牛乳を買う')).getByRole('button', { name: '編集' }));
+    const input = screen.getByRole('textbox', { name: 'タイトルを編集' });
+    await userEvent.clear(input);
+    await userEvent.type(input, '牛乳と卵を買う');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('完了したTODOのタイトルは変えられません');
+    expect(screen.queryByRole('textbox', { name: 'タイトルを編集' })).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: '「牛乳を買う」を未完了に戻す' })).toBeChecked();
+    expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ version: 2, title: '牛乳と卵を買う' });
     expect(calls.filter((call) => call.method === 'GET')).toHaveLength(2);
   });
 

@@ -6,6 +6,7 @@ const BASE = '/api/todos';
 export const PROBLEM_CODES = [
   'TODO_NOT_FOUND',
   'TODO_VERSION_CONFLICT',
+  'TODO_ALREADY_DONE',
   'TODO_TITLE_INVALID',
   'REQUEST_INVALID',
 ] as const;
