@@ -170,5 +170,5 @@ sequenceDiagram
 11. `status` は大文字の `OPEN` と `DONE` だけを受け付ける。数値でない id や version、`long` に収まらない数は `REQUEST_INVALID` にする。
 12. 実装したコードと突き合わせて、このメモとの食い違いがないことを確かめた (ルール R1〜R15 と、上の 1〜15)。
 13. 完了済みの Todo の title は、status を `OPEN` に戻してから直す。`DONE` の Todo に同じ title を送る変更も、title の変更なので `TODO_ALREADY_DONE` で断る。
-14. `TODO_ALREADY_DONE` は HTTP 409 にする。競合と同じ 409 だが、読み直しても直らないので、画面は別のエラーとして扱える。判定は version の比較のあとに行う。古い画面の利用者には、まず「読み直してください」と伝えるため。
+14. `TODO_ALREADY_DONE` は HTTP 409 にする。競合と同じ 409 だが、読み直しても直らないので、画面は別のエラーとして扱える。判定は version の比較のあとに行う。古い画面の利用者には、まず「読み直してください」と伝えるため。画面 (`frontend/`) は、完了済みの Todo の「編集」ボタンを押せなくし、サーバから `TODO_ALREADY_DONE` が返ったときは一覧を読み直して編集フォームを閉じる。
 15. 判定のあと、書き込みまでの間に別の操作が Todo を `DONE` にしたときは、version が変わっているので `TODO_VERSION_CONFLICT` になる (`TODO_ALREADY_DONE` にはならない)。読み直すと、次は `TODO_ALREADY_DONE` になる。
