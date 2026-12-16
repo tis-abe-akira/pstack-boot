@@ -52,6 +52,12 @@ const cases = [
     to: 'ELSE "conflict"',
   },
   {
+    target: "NoTitleChangeWhenDone",
+    edit: "Decide: a title change on a done row is accepted",
+    from: 'ELSE IF q.kind = "title" /\\ r.status = "DONE" THEN "locked"\n        ELSE "accept"',
+    to: 'ELSE "accept"',
+  },
+  {
     target: "Termination",
     property: true,
     edit: "no fairness: a client may stop forever",

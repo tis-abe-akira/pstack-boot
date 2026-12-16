@@ -31,10 +31,12 @@ variables
     rejections = {};
 
 define
-    \* Decide: the answer to a request given the row the server read (TODO-R4, R5, R13: not found before conflict).
+    \* Decide: the answer to a request given the row the server read (TODO-R4, R5, R13, R15: not found before
+    \* conflict before locked).
     Decide(r, q) ==
         IF ~r.exists THEN "notfound"
         ELSE IF r.version # q.expected THEN "conflict"
+        ELSE IF q.kind = "title" /\ r.status = "DONE" THEN "locked"
         ELSE "accept"
 
     \* The WHERE clause of the write statement.
@@ -68,45 +70,55 @@ define
     \* TODO-R8: the row is exactly what the accepted requests produce; a rejection stored nothing.
     RejectedChangesNothing == row = Replay(Row0, writes)
 
+    \* TODO-R15: a title change was only ever accepted on a row that was not done.
+    NoTitleChangeWhenDone ==
+        \A i \in 1..Len(writes) : writes[i].q.kind = "title" => writes[i].before = "OPEN"
+
     \* TODO-R10: a rejection has a reason. Every other invariant also holds for a system that accepts nothing.
     RejectionIsGenuine ==
         \A rj \in rejections :
             \/ rj.reason = "notfound" /\ ~rj.exists
             \/ rj.reason = "conflict" /\ (~rj.exists \/ rj.version # rj.expected)
+            \/ rj.reason = "locked" /\ rj.exists /\ rj.version = rj.expected
+                /\ rj.kind = "title" /\ rj.status = "DONE"
 end define;
 
 process Client \in Clients
 variables
     kind = "none",
+    stv = "none",
     q = NoReq,
     nxt = Row0,
     outcome = "none";
 begin
     Pick:
-        with k \in {"title", "status", "delete"} do
+        with k \in {"title", "status", "delete"}, s \in {"OPEN", "DONE"} do
             kind := k;
+            stv := s;
         end with;
     Read:
         \* GET /api/todos: the client keeps the version it saw.
-        q := [kind |-> kind, title |-> self, status |-> "DONE", expected |-> row.version];
+        q := [kind |-> kind, title |-> self, status |-> stv, expected |-> row.version];
     Check:
         \* SELECT without a lock, then the pure operators. Other clients can commit after this label.
         nxt := Apply(row, q);
         outcome := Decide(row, q);
         if Decide(row, q) # "accept" then
             rejections := rejections \union
-                {[reason |-> Decide(row, q), exists |-> row.exists, version |-> row.version, expected |-> q.expected]};
+                {[reason |-> Decide(row, q), exists |-> row.exists, version |-> row.version,
+                  expected |-> q.expected, status |-> row.status, kind |-> q.kind]};
         end if;
     Write:
         \* One UPDATE or DELETE ... WHERE id = ? AND version = ?: matches or touches nothing.
         if outcome = "accept" then
             if CasMatches(row, q) then
                 row := nxt;
-                writes := Append(writes, [basedOn |-> q.expected, q |-> q]);
+                writes := Append(writes, [basedOn |-> q.expected, q |-> q, before |-> row.status]);
             else
                 outcome := "conflict";
                 rejections := rejections \union
-                    {[reason |-> "conflict", exists |-> row.exists, version |-> row.version, expected |-> q.expected]};
+                    {[reason |-> "conflict", exists |-> row.exists, version |-> row.version,
+                      expected |-> q.expected, status |-> row.status, kind |-> q.kind]};
             end if;
         end if;
     Finish:
@@ -124,6 +136,7 @@ VARIABLES pc, row, writes, rejections
 Decide(r, q) ==
     IF ~r.exists THEN "notfound"
     ELSE IF r.version # q.expected THEN "conflict"
+    ELSE IF q.kind = "title" /\ r.status = "DONE" THEN "locked"
     ELSE "accept"
 
 
@@ -158,14 +171,20 @@ DeletedIsFinal ==
 RejectedChangesNothing == row = Replay(Row0, writes)
 
 
+NoTitleChangeWhenDone ==
+    \A i \in 1..Len(writes) : writes[i].q.kind = "title" => writes[i].before = "OPEN"
+
+
 RejectionIsGenuine ==
     \A rj \in rejections :
         \/ rj.reason = "notfound" /\ ~rj.exists
         \/ rj.reason = "conflict" /\ (~rj.exists \/ rj.version # rj.expected)
+        \/ rj.reason = "locked" /\ rj.exists /\ rj.version = rj.expected
+            /\ rj.kind = "title" /\ rj.status = "DONE"
 
-VARIABLES kind, q, nxt, outcome
+VARIABLES kind, stv, q, nxt, outcome
 
-vars == << pc, row, writes, rejections, kind, q, nxt, outcome >>
+vars == << pc, row, writes, rejections, kind, stv, q, nxt, outcome >>
 
 ProcSet == (Clients)
 
@@ -175,6 +194,7 @@ Init == (* Global variables *)
         /\ rejections = {}
         (* Process Client *)
         /\ kind = [self \in Clients |-> "none"]
+        /\ stv = [self \in Clients |-> "none"]
         /\ q = [self \in Clients |-> NoReq]
         /\ nxt = [self \in Clients |-> Row0]
         /\ outcome = [self \in Clients |-> "none"]
@@ -182,46 +202,51 @@ Init == (* Global variables *)
 
 Pick(self) == /\ pc[self] = "Pick"
               /\ \E k \in {"title", "status", "delete"}:
-                   kind' = [kind EXCEPT ![self] = k]
+                   \E s \in {"OPEN", "DONE"}:
+                     /\ kind' = [kind EXCEPT ![self] = k]
+                     /\ stv' = [stv EXCEPT ![self] = s]
               /\ pc' = [pc EXCEPT ![self] = "Read"]
               /\ UNCHANGED << row, writes, rejections, q, nxt, outcome >>
 
 Read(self) == /\ pc[self] = "Read"
-              /\ q' = [q EXCEPT ![self] = [kind |-> kind[self], title |-> self, status |-> "DONE", expected |-> row.version]]
+              /\ q' = [q EXCEPT ![self] = [kind |-> kind[self], title |-> self, status |-> stv[self], expected |-> row.version]]
               /\ pc' = [pc EXCEPT ![self] = "Check"]
-              /\ UNCHANGED << row, writes, rejections, kind, nxt, outcome >>
+              /\ UNCHANGED << row, writes, rejections, kind, stv, nxt, outcome >>
 
 Check(self) == /\ pc[self] = "Check"
                /\ nxt' = [nxt EXCEPT ![self] = Apply(row, q[self])]
                /\ outcome' = [outcome EXCEPT ![self] = Decide(row, q[self])]
                /\ IF Decide(row, q[self]) # "accept"
                      THEN /\ rejections' = (          rejections \union
-                                            {[reason |-> Decide(row, q[self]), exists |-> row.exists, version |-> row.version, expected |-> q[self].expected]})
+                                            {[reason |-> Decide(row, q[self]), exists |-> row.exists, version |-> row.version,
+                                              expected |-> q[self].expected, status |-> row.status, kind |-> q[self].kind]})
                      ELSE /\ TRUE
                           /\ UNCHANGED rejections
                /\ pc' = [pc EXCEPT ![self] = "Write"]
-               /\ UNCHANGED << row, writes, kind, q >>
+               /\ UNCHANGED << row, writes, kind, stv, q >>
 
 Write(self) == /\ pc[self] = "Write"
                /\ IF outcome[self] = "accept"
                      THEN /\ IF CasMatches(row, q[self])
                                 THEN /\ row' = nxt[self]
-                                     /\ writes' = Append(writes, [basedOn |-> q[self].expected, q |-> q[self]])
+                                     /\ writes' = Append(writes, [basedOn |-> q[self].expected, q |-> q[self], before |-> row'.status])
                                      /\ UNCHANGED << rejections, outcome >>
                                 ELSE /\ outcome' = [outcome EXCEPT ![self] = "conflict"]
                                      /\ rejections' = (          rejections \union
-                                                       {[reason |-> "conflict", exists |-> row.exists, version |-> row.version, expected |-> q[self].expected]})
+                                                       {[reason |-> "conflict", exists |-> row.exists, version |-> row.version,
+                                                         expected |-> q[self].expected, status |-> row.status, kind |-> q[self].kind]})
                                      /\ UNCHANGED << row, writes >>
                      ELSE /\ TRUE
                           /\ UNCHANGED << row, writes, rejections, outcome >>
                /\ pc' = [pc EXCEPT ![self] = "Finish"]
-               /\ UNCHANGED << kind, q, nxt >>
+               /\ UNCHANGED << kind, stv, q, nxt >>
 
 Finish(self) == /\ pc[self] = "Finish"
                 /\ IF outcome[self] = "conflict"
                       THEN /\ pc' = [pc EXCEPT ![self] = "Read"]
                       ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                /\ UNCHANGED << row, writes, rejections, kind, q, nxt, outcome >>
+                /\ UNCHANGED << row, writes, rejections, kind, stv, q, nxt, 
+                                outcome >>
 
 Client(self) == Pick(self) \/ Read(self) \/ Check(self) \/ Write(self)
                    \/ Finish(self)
