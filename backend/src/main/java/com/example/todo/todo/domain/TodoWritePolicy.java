@@ -8,7 +8,7 @@ public final class TodoWritePolicy {
 
     private TodoWritePolicy() {}
 
-    /** TODO-R4, R5, R13: a missing Todo is not found before its version is compared. */
+    /** TODO-R4, R5, R13: a missing Todo is not found before its version is compared. Used for a delete. */
     public static WriteDecision decide(Optional<Todo> current, long expectedVersion) {
         if (current.isEmpty()) {
             return WriteDecision.NOT_FOUND;
@@ -17,6 +17,17 @@ public final class TodoWritePolicy {
             return WriteDecision.CONFLICT;
         }
         return WriteDecision.ACCEPT;
+    }
+
+    /** TODO-R15, R13: a title change on a done Todo is locked, after the checks of the delete. */
+    public static WriteDecision decide(Optional<Todo> current, long expectedVersion, TodoChange change) {
+        WriteDecision decision = decide(current, expectedVersion);
+        if (decision == WriteDecision.ACCEPT
+                && change instanceof TodoChange.Retitle
+                && current.orElseThrow().status() == TodoStatus.DONE) {
+            return WriteDecision.LOCKED;
+        }
+        return decision;
     }
 
     /** TODO-R7: the Todo after an accepted change; the version rises by one. */

@@ -8,6 +8,7 @@ import com.example.todo.todo.domain.TodoChange;
 import com.example.todo.todo.domain.TodoId;
 import com.example.todo.todo.domain.TodoStatus;
 import com.example.todo.todo.domain.TodoTitle;
+import com.example.todo.todo.exception.TodoAlreadyDoneException;
 import com.example.todo.todo.exception.TodoNotFoundException;
 import com.example.todo.todo.exception.TodoVersionConflictException;
 import com.example.todo.todo.mapper.InMemoryTodoMapper;
@@ -139,6 +140,56 @@ class TodoServiceUnitTest {
     @Test
     void deleteOfAMissingTodoIsNotFound() {
         assertThatThrownBy(() -> service.delete(new TodoId(5), 3)).isInstanceOf(TodoNotFoundException.class);
+    }
+
+    @Test
+    void aTitleChangeOnADoneTodoIsRejectedAndChangesNothing() {
+        Todo todo = created("t");
+        Todo done = service.update(todo.id(), 0, status(TodoStatus.DONE));
+
+        assertThatThrownBy(() -> service.update(todo.id(), 1, retitle("late")))
+                .isInstanceOfSatisfying(
+                        TodoAlreadyDoneException.class,
+                        e -> assertThat(e.messageArgs())
+                                .containsExactly(todo.id().value()));
+        assertThat(service.list()).containsExactly(done);
+    }
+
+    @Test
+    void reopeningUnlocksTheTitleAndADoneTodoCanStillBeFinishedOrDeleted() {
+        Todo todo = created("t");
+        service.update(todo.id(), 0, status(TodoStatus.DONE));
+        service.update(todo.id(), 1, status(TodoStatus.DONE));
+
+        Todo reopened = service.update(todo.id(), 2, status(TodoStatus.OPEN));
+        Todo retitled = service.update(todo.id(), 3, retitle("again"));
+
+        assertThat(reopened.status()).isEqualTo(TodoStatus.OPEN);
+        assertThat(retitled.title().value()).isEqualTo("again");
+        service.update(todo.id(), 4, status(TodoStatus.DONE));
+        service.delete(todo.id(), 5);
+        assertThat(service.list()).isEmpty();
+    }
+
+    @Test
+    void aStaleVersionIsAConflictBeforeTheDoneLock() {
+        Todo todo = created("t");
+        service.update(todo.id(), 0, status(TodoStatus.DONE));
+
+        assertThatThrownBy(() -> service.update(todo.id(), 0, retitle("late")))
+                .isInstanceOf(TodoVersionConflictException.class);
+    }
+
+    /** TODO-R15, decision 15: the Todo became done between the Check and the Write, so the version differs. */
+    @Test
+    void aTitleChangeThatLostTheRaceToDoneIsAConflictAndTheTitleSurvives() {
+        Todo todo = created("t0");
+        mapper.raceBeforeNextWrite(() -> service.update(todo.id(), 0, status(TodoStatus.DONE)));
+
+        assertThatThrownBy(() -> service.update(todo.id(), 0, retitle("late")))
+                .isInstanceOf(TodoVersionConflictException.class);
+
+        assertThat(service.list().get(0).title().value()).isEqualTo("t0");
     }
 
     /** The counterexample of TodoBug: c2 commits between the Check and the Write of c1. */

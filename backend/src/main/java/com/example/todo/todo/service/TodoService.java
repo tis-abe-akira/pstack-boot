@@ -7,6 +7,7 @@ import com.example.todo.todo.domain.TodoStatus;
 import com.example.todo.todo.domain.TodoTitle;
 import com.example.todo.todo.domain.TodoWritePolicy;
 import com.example.todo.todo.domain.WriteDecision;
+import com.example.todo.todo.exception.TodoAlreadyDoneException;
 import com.example.todo.todo.exception.TodoNotFoundException;
 import com.example.todo.todo.exception.TodoVersionConflictException;
 import com.example.todo.todo.mapper.TodoMapper;
@@ -49,7 +50,7 @@ public class TodoService {
 
     @Transactional
     public Todo update(TodoId id, long expectedVersion, TodoChange change) {
-        Todo current = check(id, expectedVersion);
+        Todo current = check(id, expectedVersion, change);
         Todo next = TodoWritePolicy.apply(current, change, clock.instant());
         if (mapper.updateIfVersion(toRow(next), expectedVersion) == 0) {
             throw new TodoVersionConflictException(id.value(), expectedVersion);
@@ -59,18 +60,22 @@ public class TodoService {
 
     @Transactional
     public void delete(TodoId id, long expectedVersion) {
-        check(id, expectedVersion);
+        check(id, expectedVersion, null);
         if (mapper.deleteIfVersion(id.value(), expectedVersion) == 0) {
             throw new TodoVersionConflictException(id.value(), expectedVersion);
         }
     }
 
-    private Todo check(TodoId id, long expectedVersion) {
+    /** The model's Check: a null change is a delete, which a done Todo does not lock. */
+    private Todo check(TodoId id, long expectedVersion, TodoChange change) {
         Optional<Todo> current = mapper.findById(id.value()).map(TodoService::toTodo);
-        WriteDecision decision = TodoWritePolicy.decide(current, expectedVersion);
+        WriteDecision decision = change == null
+                ? TodoWritePolicy.decide(current, expectedVersion)
+                : TodoWritePolicy.decide(current, expectedVersion, change);
         return switch (decision) {
             case NOT_FOUND -> throw new TodoNotFoundException(id.value());
             case CONFLICT -> throw new TodoVersionConflictException(id.value(), expectedVersion);
+            case LOCKED -> throw new TodoAlreadyDoneException(id.value());
             case ACCEPT -> current.orElseThrow();
         };
     }

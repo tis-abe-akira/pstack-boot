@@ -32,8 +32,9 @@ class TodoWriteInterleavingPropertyTest {
     @Property
     void everyInvariantOfTheModelHoldsAfterEveryStep(
             @ForAll @Size(3) List<@IntRange(min = 0, max = 2) Integer> kinds,
+            @ForAll @Size(3) List<@IntRange(min = 0, max = 1) Integer> statuses,
             @ForAll @Size(max = 60) List<@IntRange(min = 0, max = 2) Integer> schedule) {
-        World world = new World(kinds);
+        World world = new World(kinds, statuses);
 
         for (int client : schedule) {
             world.step(client);
@@ -49,9 +50,10 @@ class TodoWriteInterleavingPropertyTest {
         assertThat(world.allDone()).as("Termination: every client ends").isTrue();
     }
 
-    private record Write(long basedOn, String kind, TodoTitle title, TodoStatus status) {}
+    private record Write(long basedOn, String kind, TodoTitle title, TodoStatus status, TodoStatus before) {}
 
-    private record Rejection(String reason, boolean exists, long version, long expected) {}
+    private record Rejection(
+            String reason, boolean exists, long version, long expected, TodoStatus status, String kind) {}
 
     private record Snapshot(boolean exists, String title, TodoStatus status, long version) {}
 
@@ -65,6 +67,7 @@ class TodoWriteInterleavingPropertyTest {
 
     private static final class Client {
         final String kind;
+        final TodoStatus picked;
         final int index;
         Pc pc = Pc.READ;
         long expected;
@@ -72,15 +75,16 @@ class TodoWriteInterleavingPropertyTest {
         boolean conflict;
         Todo next;
 
-        Client(int index, String kind) {
+        Client(int index, String kind, TodoStatus picked) {
             this.index = index;
             this.kind = kind;
+            this.picked = picked;
         }
 
         TodoChange change() {
             return switch (kind) {
                 case PICK_TITLE -> new TodoChange.Retitle(TodoTitle.of("c" + index));
-                case PICK_STATUS -> new TodoChange.SetStatus(TodoStatus.DONE);
+                case PICK_STATUS -> new TodoChange.SetStatus(picked);
                 default -> null;
             };
         }
@@ -94,12 +98,12 @@ class TodoWriteInterleavingPropertyTest {
         final TodoId id;
         long lastVersion;
 
-        World(List<Integer> kinds) {
+        World(List<Integer> kinds, List<Integer> statuses) {
             long rowId = mapper.nextId();
             mapper.insert(new TodoRow(rowId, "t0", "OPEN", 0, NOW, NOW));
             id = new TodoId(rowId);
             for (int i = 0; i < kinds.size(); i++) {
-                clients.add(new Client(i, KINDS.get(kinds.get(i))));
+                clients.add(new Client(i, KINDS.get(kinds.get(i)), TodoStatus.values()[statuses.get(i)]));
             }
         }
 
@@ -139,16 +143,24 @@ class TodoWriteInterleavingPropertyTest {
         // Check: findById (no lock), then Decide and Apply.
         void check(Client c) {
             Optional<Todo> current = row();
-            c.decision = TodoWritePolicy.decide(current, c.expected);
+            c.decision = c.change() == null
+                    ? TodoWritePolicy.decide(current, c.expected)
+                    : TodoWritePolicy.decide(current, c.expected, c.change());
             c.conflict = false;
             if (c.decision == WriteDecision.ACCEPT) {
                 c.next = c.change() == null ? null : TodoWritePolicy.apply(current.orElseThrow(), c.change(), NOW);
             } else {
                 rejections.add(new Rejection(
-                        c.decision == WriteDecision.NOT_FOUND ? "notfound" : "conflict",
+                        switch (c.decision) {
+                            case NOT_FOUND -> "notfound";
+                            case CONFLICT -> "conflict";
+                            default -> "locked";
+                        },
                         current.isPresent(),
                         current.map(Todo::version).orElse(lastVersion),
-                        c.expected));
+                        c.expected,
+                        current.map(Todo::status).orElse(null),
+                        c.kind));
             }
             c.pc = Pc.WRITE;
         }
@@ -156,6 +168,7 @@ class TodoWriteInterleavingPropertyTest {
         // Write: one compare-and-set statement.
         void write(Client c) {
             if (c.decision == WriteDecision.ACCEPT) {
+                TodoStatus before = row().map(Todo::status).orElse(null);
                 int touched = c.next == null
                         ? mapper.deleteIfVersion(id.value(), c.expected)
                         : mapper.updateIfVersion(toRow(c.next), c.expected);
@@ -168,12 +181,18 @@ class TodoWriteInterleavingPropertyTest {
                             c.expected,
                             c.kind,
                             change instanceof TodoChange.Retitle r ? r.title() : null,
-                            change instanceof TodoChange.SetStatus s ? s.status() : null));
+                            change instanceof TodoChange.SetStatus s ? s.status() : null,
+                            before));
                 } else {
                     Optional<Todo> now = row();
                     c.conflict = true;
                     rejections.add(new Rejection(
-                            "conflict", now.isPresent(), now.map(Todo::version).orElse(lastVersion), c.expected));
+                            "conflict",
+                            now.isPresent(),
+                            now.map(Todo::version).orElse(lastVersion),
+                            c.expected,
+                            now.map(Todo::status).orElse(null),
+                            c.kind));
                 }
             } else {
                 c.conflict = c.decision == WriteDecision.CONFLICT;
@@ -228,10 +247,23 @@ class TodoWriteInterleavingPropertyTest {
                 };
             }
             assertThat(snapshot()).as("RejectedChangesNothing").isEqualTo(replayed);
+            // NoTitleChangeWhenDone (TODO-R15)
+            for (Write w : writes) {
+                if (w.kind().equals(PICK_TITLE)) {
+                    assertThat(w.before()).as("NoTitleChangeWhenDone").isEqualTo(TodoStatus.OPEN);
+                }
+            }
             // RejectionIsGenuine (TODO-R10)
             for (Rejection r : rejections) {
                 if (r.reason().equals("notfound")) {
                     assertThat(r.exists()).as("notfound only for a missing row").isFalse();
+                } else if (r.reason().equals("locked")) {
+                    assertThat(r.exists()
+                                    && r.version() == r.expected()
+                                    && r.kind().equals(PICK_TITLE)
+                                    && r.status() == TodoStatus.DONE)
+                            .as("locked only for a title change on a done row")
+                            .isTrue();
                 } else {
                     assertThat(!r.exists() || r.version() != r.expected())
                             .as("conflict only for a changed or missing row")
